@@ -36,7 +36,14 @@ def state_summary(state: dict) -> str:
     )
 
 
-def _history_messages(history: list[str], limit: int = 60) -> list[dict]:
+def _history_messages(history: list[str], limit: int = 60,
+                      token_budget: int = 20000) -> list[dict]:
+    """历史消息：按条数与估算 token 双重上限裁剪，防止高档位长叙述把上下文撑爆。
+
+    DeepSeek chat 上下文 64K：规则书 + 状态 ≈ 3K，当前叙述 + 选项 ≈ 3-4K，
+    剩余给历史。按"1 中文字 ≈ 1.3 token"估算，从最新往旧累计到 budget 即停，
+    保留的条目仍是旧→新的时间顺序。
+    """
     msgs = []
     for line in history[-limit:]:
         try:
@@ -45,26 +52,60 @@ def _history_messages(history: list[str], limit: int = 60) -> list[dict]:
                 msgs.append({"role": entry["role"], "content": entry["content"]})
         except json.JSONDecodeError:
             continue
-    return msgs
+    # 从最新往旧裁剪
+    msgs.reverse()
+    kept, used = [], 0
+    for m in msgs:
+        est = max(1, int(len(m.get("content", "")) * 1.3))
+        if used + est > token_budget:
+            break
+        kept.append(m)
+        used += est
+    kept.reverse()
+    return kept
 
 
-def build_narrative_messages(state: dict, history: list[str], player_action: str) -> list[dict]:
+def _append_length_hint(text: str, chars: int | None) -> str:
+    """自由度字数要求：显式给出 ±15% 区间（max_tokens 只是硬上限，指令才引导长度）。
+
+    规则书把每轮叙述固定为 150-250 字，会压制高档位——故本指令显式声明
+    覆盖规则书的字数限制，并以本要求为准。实测：模型自然篇幅约 1500 字，
+    仅靠"宁多勿少"会让中档位鼓包、高档位飘忽，故对高档位改用结构性指令
+    （至少 5 段展开）——具体结构比抽象字数更可控。
+    """
+    if chars:
+        lo = max(int(chars * 0.85), 120)
+        hi = int(chars * 1.15)
+        text += (f"\n【字数要求】本回合叙述应约为 {chars} 字，字数须在 {lo}～{hi} 字之间，"
+                 f"尽量靠近 {chars} 字。\n"
+                 f"（本字数要求优先，覆盖规则书中的 150-250 字固定叙述限制，以本要求为准。）")
+        if chars >= 1500:
+            text += (f"\n请将叙述分成至少 5 个自然段逐段展开（环境→人物→行动→对白→心理→收束），"
+                     f"写足 {lo} 字再收尾，宁可偏长不要偏短。")
+    return text
+
+
+def build_narrative_messages(state: dict, history: list[str], player_action: str,
+                             chars: int | None = None) -> list[dict]:
     msgs = [{"role": "system", "content": _SYSTEM}]
     msgs.append({"role": "system", "content": "【当前状态】\n" + state_summary(state)})
     msgs.extend(_history_messages(history))
-    msgs.append({"role": "user", "content": f"【你的行动】\n{player_action}\n\n（请按叙述规则续写世界，结尾给出选项）"})
+    user = f"【你的行动】\n{player_action}\n\n（请按叙述规则续写世界，结尾给出选项）"
+    msgs.append({"role": "user", "content": _append_length_hint(user, chars)})
     return msgs
 
 
-def build_opening_messages(state: dict, archive: dict) -> list[dict]:
+def build_opening_messages(state: dict, archive: dict, chars: int | None = None) -> list[dict]:
     msgs = [{"role": "system", "content": _SYSTEM}]
     msgs.append({"role": "system", "content": "【新角色状态】\n" + state_summary(state)})
-    msgs.append({"role": "user", "content":
+    user = (
         f"新玩家已创建角色，档案卡：{json.dumps(archive, ensure_ascii=False)}。\n"
         "请写出这场斗罗大陆之行的开场白：交代当前地点、季节、出场人物或氛围，"
         "让玩家感受到自己是谁、身在何处，结尾给出 3-4 个行动选项。"
         "若玩家选择的是原创/穿越/重生身份，请在叙述中自然体现。\n"
-        "请以【地点·场景·季节·时段】开头。"})
+        "请以【地点·场景·季节·时段】开头。"
+    )
+    msgs.append({"role": "user", "content": _append_length_hint(user, chars)})
     return msgs
 
 

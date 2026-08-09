@@ -1,11 +1,12 @@
 <script setup>
 import { ref, onMounted } from 'vue'
-import { ui, game, draft, setGameState, commitTurn } from './store'
+import { ui, game, draft, setGameState } from './store'
 import { postSse, api } from './api'
 import HomeView from './views/HomeView.vue'
 import GameView from './views/GameView.vue'
 import CreationWizard from './components/CreationWizard.vue'
 import CharacterCard from './components/CharacterCard.vue'
+import FreedomControl from './components/FreedomControl.vue'
 
 const archive = ref(null)
 
@@ -15,22 +16,32 @@ function onCardBack() { ui.view = 'create' }
 
 async function onCardConfirm() {
   ui.busy = true
-  // 准备新回合（清空旧会话残留）
+  // 准备新回合（清空旧会话残留）。开场叙述留在 game.narrative 原位，不提前归档。
   game.streaming = true
   game.turnDone = false
+  game.turnCommitted = false
   game.narrative = ''
   game.options = []
+  game.notes = []
+  game.event = ''
+  game.lastChoice = null
   game.turns = []
   game.canUndo = false
   game.error = ''
   try {
-    await postSse('/api/new-game', { archive: archive.value, api_key: draft.apiKey?.trim() || null }, {
+    await postSse('/api/new-game', {
+      archive: archive.value,
+      api_key: draft.apiKey?.trim() || null,
+      freedom: draft.freedom,
+    }, {
       onText: (t) => { game.narrative += t },
       onDelta: (d) => {
         setGameState(d.state)
-        commitTurn({ narrative: game.narrative, options: d.options, notes: d.notes, event: d.event, choice: null })
         game.options = d.options || []
+        game.notes = d.notes || []
+        game.event = d.event || ''
         game.canUndo = !!d.can_undo
+        game.turnCommitted = true
       },
       onDone: () => { ui.view = 'game'; ui.busy = false; game.streaming = false; game.turnDone = true },
     })
@@ -57,6 +68,9 @@ onMounted(async () => {
     <CreationWizard v-else-if="ui.view === 'create'" @complete="onWizardComplete" />
     <CharacterCard v-else-if="ui.view === 'review'" @confirm="onCardConfirm" @back="onCardBack" />
     <GameView v-else-if="ui.view === 'game'" />
+
+    <!-- 右上角常驻自由度按钮：游玩全程可调，开场的字数也受它控制 -->
+    <FreedomControl v-if="ui.view !== 'home'" />
 
     <!-- 加载遮罩 -->
     <div v-if="ui.busy" class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center text-stone-200">

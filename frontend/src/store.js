@@ -5,16 +5,22 @@ import { renderMd } from './md'
 export const game = reactive({
   sessionId: null,
   state: null,        // 后端权威 state（character/rings/resources/affection...）
-  narrative: '',      // 当前正在流式的叙述（已完成的回合存进 turns）
+  narrative: '',      // 当前回合叙述（流式生长 → 完成后保留在原位）
   streaming: false,   // 是否正在流式输出
-  options: [],        // 当前可用选项 [{label, text}]
-  turns: [],          // 已完成的回合记录 [{narrative, html, options, notes, event, choice}]
+  options: [],        // 当前回合选项 [{label, text}]
+  notes: [],          // 当前回合笔记（delta 设置，归档时随回合记录保存）
+  event: '',          // 当前回合事件
+  lastChoice: null,   // 当前回合由哪个选项发起
+  turns: [],          // 已归档的过往回合 [{narrative, html, options, notes, event, choice}]
   canUndo: false,     // 是否可"后悔"（回到上一回合）
   error: '',          // 上次失败的提示（渲染在叙述流顶部）
   turnDone: false,    // 本轮是否可操作
+  turnCommitted: false, // 后端已确认本回合落账（收到 delta/恢复时置 true，提交时置 false）
 })
 
-// 回合完成：把叙述 + 本轮信息压进回合记录（文字不再被下一回合覆盖），并清空流式区
+// 归档一个回合：把已完成回合压进 turns（文字不丢），并清空当前回合区。
+// 在【新回合开始前】调用（submit），而不是 delta 时——这样当前回合的 DOM 全程
+// 不重建，生成/完成切换不产生页面跳动。
 export function commitTurn({ narrative, options, notes, event, choice }) {
   game.turns.push({
     narrative,
@@ -25,6 +31,10 @@ export function commitTurn({ narrative, options, notes, event, choice }) {
     html: renderMd(narrative),
   })
   game.narrative = ''
+  game.notes = []
+  game.event = ''
+  game.lastChoice = null
+  game.turnCommitted = false
 }
 
 export const ui = reactive({
@@ -47,11 +57,18 @@ export const draft = reactive({
   direction: '自由/综合向', timelineBinding: '半绑定',
   // BYOK：玩家自带 DeepSeek Key，仅存本浏览器，随请求单独发送（不进存档/提示词）
   apiKey: localStorage.getItem('douluo_api_key') || '',
+  // 自由度档位 1-5：控制每回合叙述字数（200~2000），随每次生成请求下发
+  freedom: Number(localStorage.getItem('douluo_freedom')) || 3,
 })
 
 export function saveApiKey(k) {
   draft.apiKey = k
   localStorage.setItem('douluo_api_key', k)
+}
+
+export function setFreedom(v) {
+  draft.freedom = v
+  localStorage.setItem('douluo_freedom', String(v))
 }
 
 export function setGameState(state) {

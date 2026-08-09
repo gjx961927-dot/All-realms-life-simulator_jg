@@ -13,7 +13,9 @@ AI 驱动的沉浸式文字 RPG 网页游戏。以《斗罗大陆》第一部为
 - **回合记录不丢**：每回合叙述生成完自动存档为完整记录，滚动回放全程，新回合不再覆盖旧文字
 - **后悔（回合回退）**：每次选项生成后多一个"后悔"，点选即可退回上一回合——状态、选项、叙述全部还原，可连续后悔，最多 20 层
 - **真流式叙述**：DeepSeek 边生成、边推给前端，约 2 秒出现第一个字，叙述在打字机渲染中实时生长
-- **限长保速**：叙述/结算都有 token 上限，单回合稳定在数秒内完成，不随剧情膨胀失控
+- **生成不跳页**：当前回合叙述在原位生成→完成，不做 DOM 重建；只有停在页面底部附近时才自动跟随滚动，向上翻阅历史绝不被打断
+- **自由度（叙述篇幅档位）**：右上角常驻小按钮，随时切换五个档位——精炼 200 字 / 简洁 500 字 / 标准 1000 字 / 详尽 1500 字 / 极尽 2000 字，点击按钮可查看功能说明；档位越高文字越长、生成越慢，选择随浏览器记住
+- **限长保速**：叙述/结算都有 token 上限，档位越高上限越高，单回合稳定在数秒内完成，不随剧情膨胀失控
 
 ## 架构
 
@@ -45,7 +47,7 @@ backend/
     prompt_builder.py     规则书系统提示 + 两阶段消息组装
   prompts/
     system_prompt.txt     完整规则书 + 输出契约
-  tests/                  32 个单元测试（pytest，含"后悔"回退端到端用例）
+  tests/                  40 个单元测试（pytest，含"后悔"回退与自由度端到端用例）
   requirements.txt
   .env.example
 frontend/
@@ -97,8 +99,8 @@ bun run dev        # 或 npm run dev → http://localhost:5173
 |---|---|---|
 | `/api/health` | GET | 健康检查 |
 | `/api/saves` | GET | 存档列表 |
-| `/api/new-game` | POST | 开始新游戏，SSE 流式返回开场叙述 |
-| `/api/act` | POST | 提交行动，SSE 流式返回新叙述 |
+| `/api/new-game` | POST | 开始新游戏，SSE 流式返回开场叙述（body 可带 `freedom` 1-5，默认 3） |
+| `/api/act` | POST | 提交行动，SSE 流式返回新叙述（body 可带 `freedom` 1-5，默认 3） |
 | `/api/resume` | POST | 继续游戏（返回状态 + 回合记录 + 选项，不调 AI） |
 | `/api/undo` | POST | "后悔"：退回上一回合（还原状态/选项/回合记录，不调 AI） |
 | `/api/save` | POST | 保存当前进度（存档点） |
@@ -107,12 +109,14 @@ bun run dev        # 或 npm run dev → http://localhost:5173
 
 SSE 事件：`event: text`（叙述片段）→ `event: delta`（`{state, options, notes, event, can_undo}`）→ `event: done`。`can_undo` 为 true 时前端显示"后悔"选项。
 
+`/api/new-game` 与 `/api/act` 的请求体均可携带 `freedom`（1-5），缺省 3（标准 1000 字）。档位决定叙述目标字数与 `max_tokens`，并在提示词中显式覆盖规则书的固定字数限制。
+
 ## 测试
 
 ```bash
 cd backend
 pytest -q
-# 32 passed
+# 40 passed
 ```
 
 ## BYOK：玩家自带 API Key

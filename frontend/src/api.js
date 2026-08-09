@@ -33,6 +33,7 @@ export async function postSse(url, body, handlers, timeoutMs = 90000) {
     const reader = resp.body.getReader()
     const decoder = new TextDecoder()
     let buf = ''
+    let completed = false // 是否收到后端的 done（回合已完整落账）
     while (true) {
       let chunk
       try {
@@ -54,10 +55,13 @@ export async function postSse(url, body, handlers, timeoutMs = 90000) {
         if (cancelled) break
         if (evt === 'text' && handlers.onText) handlers.onText(data.content)
         else if (evt === 'delta' && handlers.onDelta) handlers.onDelta(data)
-        else if (evt === 'done' && handlers.onDone) handlers.onDone()
+        else if (evt === 'done') completed = true
         else if (evt === 'error') throw new Error(data.message || '服务器返回错误')
       }
     }
+    // 只有收到后端 done 才认为回合完整；被中途掐断（无 done、未取消）按失败抛错，
+    // 否则玩家会看到"没报错的半截回合"，且残篇可能被当作完整回合归档。
+    if (!cancelled && !completed) throw new Error('生成被中断，请重试')
     if (!cancelled && handlers.onDone) handlers.onDone()
   })()
   try {

@@ -16,7 +16,7 @@ import main
 from game import save_manager as sm
 
 
-def _fake_stream(messages, api_key=None, flush=48):
+def _fake_stream(messages, api_key=None, flush=48, max_tokens=None):
     yield "这是一段测试叙述，讲述主角此刻的处境。"
 
 
@@ -141,6 +141,54 @@ def test_cold_start_restores_turns_and_undo(client):
 
     u = client.post("/api/undo", json={"session_id": "t1"}).json()
     assert len(u["turns"]) == 1
+
+
+def test_cold_start_state_is_fresh(client):
+    """每回合都落盘 state.json/history.jsonl，冷启动恢复不应拿到旧状态配新回合记录。"""
+    d0 = _new_game(client)
+    gold0 = d0["state"]["resources"]["gold"]
+    turn0 = d0["state"]["meta"]["turn"]
+    d1 = _act(client, "t1", "赚钱")
+    assert d1["state"]["resources"]["gold"] == gold0 + 10
+
+    main._SESSIONS.clear()  # 模拟重启
+    r = client.post("/api/resume", json={"session_id": "t1"})
+    data = r.json()
+    assert data["state"]["meta"]["turn"] == turn0 + 1
+    assert data["state"]["resources"]["gold"] == gold0 + 10
+
+
+def test_load_persists_state_to_disk(client):
+    """读档要同步落盘 state.json，否则重启后冷启动仍读到读档前的旧状态。"""
+    _new_game(client)
+    _act(client, "t1", "行动")  # turn 2
+    sp = client.post("/api/save", json={"session_id": "t1"}).json()["savepoint"]
+    _act(client, "t1", "再行动")  # turn 3
+    client.post("/api/load", json={"savepoint_id": sp["id"]})  # 回到 turn 2
+
+    main._SESSIONS.clear()
+    data = client.post("/api/resume", json={"session_id": "t1"}).json()
+    assert data["state"]["meta"]["turn"] == 2
+
+
+def test_stream_error_yields_error_event(client, monkeypatch):
+    """叙述流失败（如 key 无效）应下发 event: error，而不是被 Starlette 静默吞掉。"""
+    def boom(messages, api_key=None, flush=48, max_tokens=None):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(main, "_stream_narrative", boom)
+    resp = client.post("/api/new-game", json={
+        "archive": {"character": {"name": "E", "innate_soul_power": 5, "origin": "平民"}},
+        "session_id": "e1",
+    })
+    assert resp.status_code == 200  # StreamingResponse 已回 200，错误靠 SSE 事件传达
+    assert "event: error" in resp.text
+    assert "event: done" not in resp.text  # 失败回合没有 done，前端会按中断处理
+
+    # 失败回合不落账：回合记录为空
+    data = client.post("/api/resume", json={"session_id": "e1"}).json()
+    assert len(data["turns"]) == 0
+    assert data["can_undo"] is False
 
 
 def test_save_then_load_preserves_turns_resets_undo(client):

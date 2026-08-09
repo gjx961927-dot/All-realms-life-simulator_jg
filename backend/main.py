@@ -40,6 +40,26 @@ MODEL = "deepseek-chat"
 NARRATIVE_MAX_TOKENS = 1200
 SETTLE_MAX_TOKENS = 600
 
+# 自由度档位：每回合目标字数 → 叙述 max_tokens 预算（1 中文字 ≈ 1.3 token，留余量）。
+# 档位由前端右上角"自由度"按钮设定，随每次 new-game / act 请求下发。
+FREEDOM_TIERS = {
+    1: {"chars": 200, "max_tokens": 320},
+    2: {"chars": 500, "max_tokens": 800},
+    3: {"chars": 1000, "max_tokens": 1600},
+    4: {"chars": 1500, "max_tokens": 2400},
+    5: {"chars": 2000, "max_tokens": 3200},
+}
+DEFAULT_FREEDOM = 3
+
+
+def _freedom_tier(freedom) -> dict:
+    """自由度 1-5 钳制到合法档位，非法输入回落默认档。"""
+    try:
+        f = int(freedom)
+    except (TypeError, ValueError):
+        f = DEFAULT_FREEDOM
+    return FREEDOM_TIERS.get(f, FREEDOM_TIERS[DEFAULT_FREEDOM])
+
 
 def _client_for(api_key: str | None):
     """BYOK：玩家自带 key 时用玩家 key 调 DeepSeek，否则回落服务端 key。"""
@@ -86,12 +106,14 @@ class NewGameRequest(BaseModel):
     archive: dict
     session_id: str | None = None
     api_key: str | None = None  # BYOK：玩家自带 DeepSeek Key，缺省回落服务端 key
+    freedom: int = DEFAULT_FREEDOM  # 自由度档位 1-5，控制每回合叙述字数
 
 
 class ActRequest(BaseModel):
     session_id: str
     action: str
     api_key: str | None = None  # BYOK：同上
+    freedom: int = DEFAULT_FREEDOM  # 同上
 
 
 class SessionRequest(BaseModel):
@@ -106,16 +128,18 @@ def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-def _stream_narrative(messages: list[dict], api_key: str | None = None, flush: int = 48):
+def _stream_narrative(messages: list[dict], api_key: str | None = None, flush: int = 48,
+                      max_tokens: int = NARRATIVE_MAX_TOKENS):
     """真流式叙述：边从 DeepSeek 收 token 边 yield 文本块，结束后 yield 余量。
 
-    create() 在本生成器的首次迭代时执行——鉴权/额度错误在这里抛出。
-    调用方保证首个 yield 前不向客户端下发任何字节，故可干净转为 HTTP 400。
+    create() 在本生成器的首次迭代时执行——鉴权/额度错误在这里抛出，由调用方
+    （_run_turn.gen）捕获并下发 event: error 事件。max_tokens 随自由度档位变化：
+    档位越高，生成越长的叙述。
     """
     client = _client_for(api_key)
     stream = client.chat.completions.create(
         model=MODEL, messages=messages, temperature=0.85,
-        max_tokens=NARRATIVE_MAX_TOKENS, stream=True,
+        max_tokens=max_tokens, stream=True,
     )
     buf = ""
     for chunk in stream:
@@ -161,29 +185,32 @@ def _load_session(session_id: str) -> dict:
         raise HTTPException(404, "会话不存在，请检查存档列表")
 
 
-def _run_turn(session_id: str, player_action: str, opening: bool = False, api_key: str | None = None):
+def _run_turn(session_id: str, player_action: str, opening: bool = False,
+              api_key: str | None = None, freedom: int = DEFAULT_FREEDOM):
     """生成叙述 + 结算，应用状态，返回 SSE 生成器。
 
     叙述改为边生成边下发（真流式）：旧实现把叙述+结算两次 LLM 调用都放在
     返回生成器之前，玩家要干等整段生成完才看到第一个字——这是"生成慢"
     的主要感知来源。现在首个 token 一到就推给前端。
+    freedom 自由度档位决定每回合叙述的目标字数与 max_tokens。
     """
     sess = _load_session(session_id)
     state, base_history = sess["state"], list(sess["history"])
+    tier = _freedom_tier(freedom)
 
     if opening:
-        msgs = build_opening_messages(state, sess["archive"])
+        msgs = build_opening_messages(state, sess["archive"], tier["chars"])
         turn_history = base_history
     else:
         user_msg = json.dumps({"role": "user", "content": player_action}, ensure_ascii=False)
         turn_history = base_history + [user_msg]
-        msgs = build_narrative_messages(state, turn_history, player_action)
+        msgs = build_narrative_messages(state, turn_history, player_action, tier["chars"])
 
     def gen():
         try:
             # ① 叙述：边生成边转发，玩家 2 秒内看到第一个字
             parts = []
-            for piece in _stream_narrative(msgs, api_key):
+            for piece in _stream_narrative(msgs, api_key, max_tokens=tier["max_tokens"]):
                 parts.append(piece)
                 yield _sse("text", {"content": piece})
             narrative = "".join(parts)
@@ -192,8 +219,11 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False, api_ke
             settle = _call_settle(settle_msgs, api_key)
         except Exception as e:
             # 失败时不写 history，避免玩家重试时重复追加同一行动。
-            # 若尚未下发任何字节，此处可干净转为 HTTP 400；若已下发则连接中断，客户端按超时处理。
-            raise HTTPException(400, _friendly_err(e))
+            # StreamingResponse 在生成器迭代前已回 200 头，无法再改状态码——此处若 raise
+            # HTTPException，Starlette 会静默吞掉异常，前端只见截断的流。故下发 event: error，
+            # 前端 postSse 捕获后抛出并展示友好提示。已生成的叙述保留显示但不落账。
+            yield _sse("error", {"message": _friendly_err(e)})
+            return
 
         options = settle.get("options") or [{"label": "A", "text": "继续前行"}]
 
@@ -225,6 +255,9 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False, api_ke
             "choice": None if opening else player_action,
         })
         sm.save_turns(session_id, sess["turns"], sess["undo_stack"])
+        # 每回合同步落盘 state.json/history.jsonl，冷启动恢复时才不会拿到旧状态、
+        # 旧历史去配新回合记录（否则 /api/resume 显示的回合与后续生成的账本不一致）。
+        sm.save_state(session_id, state, new_history)
 
         # 每 10 回合自动存档（带上回合记录）
         if state["meta"]["turn"] % 10 == 0:
@@ -262,7 +295,7 @@ def new_game(req: NewGameRequest):
     sm.save_state(session_id, state, [])
     sm.save_turns(session_id, [], [])
     _SESSIONS[session_id] = _new_session(state, [], archive)
-    gen = _run_turn(session_id, "", opening=True, api_key=req.api_key)
+    gen = _run_turn(session_id, "", opening=True, api_key=req.api_key, freedom=req.freedom)
     return StreamingResponse(gen, media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
@@ -270,7 +303,7 @@ def new_game(req: NewGameRequest):
 @app.post("/api/act")
 def act(req: ActRequest):
     _load_session(req.session_id)  # 触发 404 检查
-    gen = _run_turn(req.session_id, req.action, api_key=req.api_key)
+    gen = _run_turn(req.session_id, req.action, api_key=req.api_key, freedom=req.freedom)
     return StreamingResponse(gen, media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
@@ -333,6 +366,8 @@ def load(req: LoadRequest):
     _SESSIONS[sid] = _new_session(data["state"], data["history"], {},
                                   turns=data.get("turns", []), undo_stack=[])
     sm.save_turns(sid, _SESSIONS[sid]["turns"], [])
+    # 读档必须同步落盘 state.json/history.jsonl，否则重启后冷启动仍读到读档前的旧状态
+    sm.save_state(sid, data["state"], data["history"])
     return {"session_id": sid, "state": data["state"],
             "turns": _SESSIONS[sid]["turns"], "can_undo": False}
 
