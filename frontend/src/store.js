@@ -30,7 +30,14 @@ export const draft = reactive({
   wuhun: '', wuhunType: '器武魂', developmentDirection: '强攻系',
   specialItems: [],
   direction: '自由/综合向', timelineBinding: '半绑定',
+  // BYOK：玩家自带 DeepSeek Key，仅存本浏览器，随请求单独发送（不进存档/提示词）
+  apiKey: localStorage.getItem('douluo_api_key') || '',
 })
+
+export function saveApiKey(k) {
+  draft.apiKey = k
+  localStorage.setItem('douluo_api_key', k)
+}
 
 export function setGameState(state) {
   game.state = state

@@ -1,8 +1,10 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
-import { draft } from '../store'
+import { draft, saveApiKey } from '../store'
 
 const emit = defineEmits(['complete'])
+
+function onApiKeyInput(e) { saveApiKey(e.target.value.trim()) }
 const step = ref(1)
 const total = 5
 
@@ -136,6 +138,15 @@ function buildArchive() {
         <label class="block text-sm text-stone-400 mb-1">出身背景</label>
         <input v-model="draft.background" class="w-full bg-stone-900 border border-stone-700 rounded p-2"
           placeholder="平民 / 小家族子弟 / 宗门子弟 / 武魂殿相关 / 皇室旁支 / 孤儿……" />
+      </div>
+      <div class="pt-2 border-t border-stone-800">
+        <label class="block text-sm text-amber-200 mb-1">DeepSeek API Key（可选）</label>
+        <input v-model="draft.apiKey" type="password" @input="onApiKeyInput" autocomplete="off"
+          class="w-full bg-stone-900 border border-stone-700 rounded p-2 font-mono text-sm"
+          placeholder="sk-... 你自己的 Key，不填则使用站点默认额度" />
+        <p class="text-xs text-stone-500 mt-1">
+          填自己的 Key 就不会消耗网站主人的额度。Key 仅保存在你本地浏览器，只用于你这场游戏，不会存入存档。
+        </p>
       </div>
     </div>
 

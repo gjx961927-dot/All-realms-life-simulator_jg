@@ -111,6 +111,31 @@ pytest -q
 # 16 passed
 ```
 
+## BYOK：玩家自带 API Key
+
+担心朋友玩你的部署版消耗你的 API 额度？创建角色第一步新增了可选的 **DeepSeek API Key** 输入框：
+
+- 填了自己的 Key → 该玩家的每轮 AI 调用都用 **他自己的 Key** 计费，不碰站点额度
+- 不填 → 回落使用站点配置的 `DEEPSEEK_API_KEY`
+- Key 只存在**玩家自己浏览器**的 localStorage，随请求单独发送，**不会写进存档、不会进提示词、服务端不落盘**
+- 填错 Key 会得到明确中文提示（无效/额度不足），而不是不明不白的报错
+
+> 想强制每位玩家都用自己的 Key？部署时不配置 `DEEPSEEK_API_KEY` 环境变量即可 —— 没填 Key 的玩家会被引导填写。
+
+## 部署到 Render（在线网站）
+
+仓库根目录已包含 `render.yaml`（Blueprint）与 `Dockerfile`，可一键部署为单服务：
+
+1. 把项目推到 GitHub（`render.yaml` 在仓库根目录）
+2. 登录 [Render](https://render.com) → **New → Blueprint Instance** → 选择本仓库
+3. Render 读取 `render.yaml`，构建 `Dockerfile`（阶段1 用 Node 构建前端 → 阶段2 Python 运行时同源托管）
+4. 首次部署会提示设置 `DEEPSEEK_API_KEY`（你的 DeepSeek API Key）
+5. 部署完成后访问 `https://<服务名>.onrender.com` 即可游玩
+
+架构：单个 Web 服务同源提供「前端静态文件 + `/api` 接口」，无需 CORS/代理。
+
+> **注意（免费套餐）**：Render 免费实例磁盘是临时的，服务重启后存档（`backend/data/`）会丢失。想长期保存请升级实例或后续接入数据库存储。
+
 ## 环境变量
 
 | 变量 | 说明 |

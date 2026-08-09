@@ -6,11 +6,13 @@ import os
 import shutil
 import uuid
 from datetime import datetime
+from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from openai import OpenAI
 from pydantic import BaseModel
 
@@ -30,10 +32,31 @@ app.add_middleware(
 )
 
 _key = os.getenv("DEEPSEEK_API_KEY")
-if not _key:
-    raise RuntimeError("未设置 DEEPSEEK_API_KEY，请在 backend/.env 配置")
-_client = OpenAI(api_key=_key, base_url="https://api.deepseek.com")
+# 服务端 key 可选：未配置时纯 BYOK（每位玩家填自己的 key）。
+_client = OpenAI(api_key=_key, base_url="https://api.deepseek.com") if _key else None
 MODEL = "deepseek-chat"
+
+
+def _client_for(api_key: str | None):
+    """BYOK：玩家自带 key 时用玩家 key 调 DeepSeek，否则回落服务端 key。"""
+    if api_key and api_key.strip():
+        return OpenAI(api_key=api_key.strip(), base_url="https://api.deepseek.com")
+    if _client is not None:
+        return _client
+    raise RuntimeError("NO_SERVER_KEY")
+
+
+def _friendly_err(e: Exception) -> str:
+    """把 DeepSeek 错误映射成对玩家友好的中文提示。"""
+    if isinstance(e, RuntimeError) and "NO_SERVER_KEY" in str(e):
+        return "站点未配置默认额度。请回到创建角色第一步，填写你自己的 DeepSeek API Key。"
+    status = getattr(e, "status_code", None)
+    code = getattr(e, "code", None)
+    if status == 401 or code == "invalid_api_key":
+        return "DeepSeek API Key 无效或已过期。请回到创建页，填写你自己申请的有效 Key（platform.deepseek.com → API Keys）。"
+    if status == 429 or code in ("insufficient_quota", "rate_limit_exceeded"):
+        return "DeepSeek 额度不足或触发限流。若用的是别人的 Key，请换一个；或稍等片刻再试。"
+    return f"DeepSeek 调用失败：{e}"
 
 # 会话内存缓存：session_id -> {"state","history","archive","last_options"}
 _SESSIONS: dict[str, dict] = {}
@@ -42,11 +65,13 @@ _SESSIONS: dict[str, dict] = {}
 class NewGameRequest(BaseModel):
     archive: dict
     session_id: str | None = None
+    api_key: str | None = None  # BYOK：玩家自带 DeepSeek Key，缺省回落服务端 key
 
 
 class ActRequest(BaseModel):
     session_id: str
     action: str
+    api_key: str | None = None  # BYOK：同上
 
 
 class SessionRequest(BaseModel):
@@ -65,9 +90,10 @@ def _text_chunks(text: str, size: int = 140) -> list[str]:
     return [text[i:i + size] for i in range(0, len(text), size)] or [""]
 
 
-def _call_narrative(messages: list[dict]) -> str:
+def _call_narrative(messages: list[dict], api_key: str | None = None) -> str:
     """叙述调用：从 DeepSeek 流式取完整叙述文本（内部收集后统一分块下发）。"""
-    resp = _client.chat.completions.create(
+    client = _client_for(api_key)
+    resp = client.chat.completions.create(
         model=MODEL, messages=messages, temperature=0.85, stream=True,
     )
     parts = []
@@ -77,11 +103,12 @@ def _call_narrative(messages: list[dict]) -> str:
     return "".join(parts)
 
 
-def _call_settle(messages: list[dict]) -> dict:
+def _call_settle(messages: list[dict], api_key: str | None = None) -> dict:
     """结算调用：要求 JSON 输出，失败重试一次。"""
+    client = _client_for(api_key)
     for attempt in range(2):
         try:
-            resp = _client.chat.completions.create(
+            resp = client.chat.completions.create(
                 model=MODEL, messages=messages, temperature=0.3,
                 response_format={"type": "json_object"},
             )
@@ -107,34 +134,40 @@ def _load_session(session_id: str) -> dict:
         raise HTTPException(404, "会话不存在，请检查存档列表")
 
 
-def _run_turn(session_id: str, player_action: str, opening: bool = False):
+def _run_turn(session_id: str, player_action: str, opening: bool = False, api_key: str | None = None):
     """生成叙述 + 结算，应用状态，返回 SSE 生成器。"""
     sess = _load_session(session_id)
-    state, history = sess["state"], sess["history"]
+    state, base_history = sess["state"], list(sess["history"])
 
     if opening:
         msgs = build_opening_messages(state, sess["archive"])
+        turn_history = base_history
     else:
-        history.append(json.dumps({"role": "user", "content": player_action}, ensure_ascii=False))
-        msgs = build_narrative_messages(state, history, player_action)
+        user_msg = json.dumps({"role": "user", "content": player_action}, ensure_ascii=False)
+        turn_history = base_history + [user_msg]
+        msgs = build_narrative_messages(state, turn_history, player_action)
 
-    narrative = _call_narrative(msgs)
-    settle_msgs = build_settle_messages(state, history, narrative)
-    settle = _call_settle(settle_msgs)
+    try:
+        narrative = _call_narrative(msgs, api_key)
+        settle_msgs = build_settle_messages(state, turn_history, narrative)
+        settle = _call_settle(settle_msgs, api_key)
+    except Exception as e:
+        # 失败时不写 history，避免玩家重试时重复追加同一行动
+        raise HTTPException(400, _friendly_err(e))
 
     options = settle.get("options") or [{"label": "A", "text": "继续前行"}]
     apply_delta(state, settle.get("state_delta") or {})
 
-    history.append(json.dumps({"role": "assistant", "content": narrative}, ensure_ascii=False))
+    turn_history = turn_history + [json.dumps({"role": "assistant", "content": narrative}, ensure_ascii=False)]
     # 持久化最后选项，供"继续游戏"恢复
     state["meta"]["last_options"] = options
     sess["last_options"] = options
-    sess["history"] = history
+    sess["history"] = turn_history
     sess["state"] = state
 
     # 每 10 回合自动存档
     if state["meta"]["turn"] % 10 == 0:
-        sm.create_savepoint(session_id, state, history)
+        sm.create_savepoint(session_id, state, turn_history)
 
     def gen():
         for chunk in _text_chunks(narrative):
@@ -169,7 +202,7 @@ def new_game(req: NewGameRequest):
     state = default_state(archive)
     sm.save_state(session_id, state, [])
     _SESSIONS[session_id] = {"state": state, "history": [], "archive": archive, "last_options": []}
-    gen = _run_turn(session_id, "", opening=True)
+    gen = _run_turn(session_id, "", opening=True, api_key=req.api_key)
     return StreamingResponse(gen, media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
@@ -177,7 +210,7 @@ def new_game(req: NewGameRequest):
 @app.post("/api/act")
 def act(req: ActRequest):
     _load_session(req.session_id)  # 触发 404 检查
-    gen = _run_turn(req.session_id, req.action)
+    gen = _run_turn(req.session_id, req.action, api_key=req.api_key)
     return StreamingResponse(gen, media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
@@ -226,3 +259,12 @@ def delete(req: SessionRequest):
         shutil.rmtree(d)
     _SESSIONS.pop(req.session_id, None)
     return {"ok": True}
+
+
+# ── 生产模式：托管前端构建产物 ────────────────────────────
+# dev 时前端由 vite 提供（:5173 + /api 代理）；生产部署（Render）
+# 时由后端同源托管 frontend/dist。此 mount 置于所有 API 路由之后，
+# 因此 /api/* 优先命中，其余路径（首页与 /assets/*）回落到静态文件。
+_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+if _DIST.is_dir():
+    app.mount("/", StaticFiles(directory=_DIST, html=True), name="frontend")

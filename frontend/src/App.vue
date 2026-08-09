@@ -1,6 +1,6 @@
 <script setup>
 import { ref, onMounted } from 'vue'
-import { ui, game, setGameState } from './store'
+import { ui, game, draft, setGameState } from './store'
 import { postSse, api } from './api'
 import HomeView from './views/HomeView.vue'
 import GameView from './views/GameView.vue'
@@ -21,7 +21,7 @@ async function onCardConfirm() {
   game.narrative = ''
   game.options = []
   try {
-    await postSse('/api/new-game', { archive: archive.value }, {
+    await postSse('/api/new-game', { archive: archive.value, api_key: draft.apiKey?.trim() || null }, {
       onText: (t) => { game.narrative += t },
       onDelta: (d) => {
         setGameState(d.state)

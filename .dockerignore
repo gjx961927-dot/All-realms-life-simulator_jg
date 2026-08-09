@@ -1,0 +1,26 @@
+# ── 密钥与本地配置（绝不进入镜像） ──────
+backend/.env
+.env
+
+# ── 游戏存档数据 ────────────────────────
+backend/data/
+
+# ── 缓存与构建产物 ──────────────────────
+.git
+.gitignore
+node_modules/
+frontend/node_modules/
+frontend/dist/
+**/__pycache__/
+**/*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# ── 文档/系统 ───────────────────────────
+docs/
+*.log
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

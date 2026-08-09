@@ -1,5 +1,5 @@
 <script setup>
-import { game, ui } from '../store'
+import { game, ui, draft } from '../store'
 import { postSse } from '../api'
 import NarrativeStream from '../components/NarrativeStream.vue'
 import OptionsBar from '../components/OptionsBar.vue'
@@ -15,7 +15,7 @@ function submit(action) {
   game.notes = []
   game.event = ''
 
-  postSse('/api/act', { session_id: game.sessionId, action }, {
+  postSse('/api/act', { session_id: game.sessionId, action, api_key: draft.apiKey?.trim() || null }, {
     onText: (t) => { game.narrative += t },
     onDelta: (d) => {
       setState(d.state)

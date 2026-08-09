@@ -1,12 +1,21 @@
 // API 客户端 + SSE 流式消费
 // postSse 用 fetch 读取 POST 响应的 SSE 流，回调 onText/onDelta/onDone。
 
+// 统一的 JSON 响应处理：非 2xx 时抛带后端 detail 的错误，而不是悄悄当作成功
+async function parseJson(resp) {
+  const body = await resp.json().catch(() => ({}))
+  if (!resp.ok) throw new Error(body.detail || `请求失败 ${resp.status}`)
+  return body
+}
+
 export async function postSse(url, body, handlers, timeoutMs = 90000) {
+  const controller = new AbortController()
   let timer
   let cancelled = false
   const timeout = new Promise((_, rej) => {
     timer = setTimeout(() => {
       cancelled = true
+      controller.abort() // 真正断开 fetch，避免后台继续读取
       rej(new Error('请求超时，请刷新后重试'))
     }, timeoutMs)
   })
@@ -15,6 +24,7 @@ export async function postSse(url, body, handlers, timeoutMs = 90000) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      signal: controller.signal,
     })
     if (!resp.ok) {
       const err = await resp.json().catch(() => ({}))
@@ -24,9 +34,14 @@ export async function postSse(url, body, handlers, timeoutMs = 90000) {
     const decoder = new TextDecoder()
     let buf = ''
     while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buf += decoder.decode(value, { stream: true })
+      let chunk
+      try {
+        chunk = await reader.read()
+      } catch {
+        break // abort() 后流被取消，静默结束
+      }
+      if (chunk.done) break
+      buf += decoder.decode(chunk.value, { stream: true })
       let idx
       while ((idx = buf.indexOf('\n\n')) >= 0) {
         const raw = buf.slice(0, idx)
@@ -36,10 +51,11 @@ export async function postSse(url, body, handlers, timeoutMs = 90000) {
         const dataLine = lines.find(l => l.startsWith('data:'))
         if (!dataLine) continue
         const data = JSON.parse(dataLine.slice(5).trim())
-        if (cancelled) return
+        if (cancelled) break
         if (evt === 'text' && handlers.onText) handlers.onText(data.content)
         else if (evt === 'delta' && handlers.onDelta) handlers.onDelta(data)
         else if (evt === 'done' && handlers.onDone) handlers.onDone()
+        else if (evt === 'error') throw new Error(data.message || '服务器返回错误')
       }
     }
     if (!cancelled && handlers.onDone) handlers.onDone()
@@ -52,14 +68,14 @@ export async function postSse(url, body, handlers, timeoutMs = 90000) {
 }
 
 export const api = {
-  health: () => fetch('/api/health').then(r => r.json()),
-  saves: () => fetch('/api/saves').then(r => r.json()),
+  health: () => fetch('/api/health').then(parseJson),
+  saves: () => fetch('/api/saves').then(parseJson),
   save: (session_id) =>
-    fetch('/api/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id }) }).then(r => r.json()),
+    fetch('/api/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id }) }).then(parseJson),
   resume: (session_id) =>
-    fetch('/api/resume', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id }) }).then(r => r.json()),
+    fetch('/api/resume', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id }) }).then(parseJson),
   load: (savepoint_id) =>
-    fetch('/api/load', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ savepoint_id }) }).then(r => r.json()),
+    fetch('/api/load', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ savepoint_id }) }).then(parseJson),
   del: (session_id) =>
-    fetch('/api/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id }) }).then(r => r.json()),
+    fetch('/api/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id }) }).then(parseJson),
 }
