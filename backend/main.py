@@ -35,6 +35,9 @@ _key = os.getenv("DEEPSEEK_API_KEY")
 # 服务端 key 可选：未配置时纯 BYOK（每位玩家填自己的 key）。
 _client = OpenAI(api_key=_key, base_url="https://api.deepseek.com") if _key else None
 MODEL = "deepseek-chat"
+# 输出 token 上限：限长既控成本又控延迟——叙述/结算无限长是"生成慢"的主因之一。
+NARRATIVE_MAX_TOKENS = 1200
+SETTLE_MAX_TOKENS = 600
 
 
 def _client_for(api_key: str | None):
@@ -86,21 +89,26 @@ def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-def _text_chunks(text: str, size: int = 140) -> list[str]:
-    return [text[i:i + size] for i in range(0, len(text), size)] or [""]
+def _stream_narrative(messages: list[dict], api_key: str | None = None, flush: int = 48):
+    """真流式叙述：边从 DeepSeek 收 token 边 yield 文本块，结束后 yield 余量。
 
-
-def _call_narrative(messages: list[dict], api_key: str | None = None) -> str:
-    """叙述调用：从 DeepSeek 流式取完整叙述文本（内部收集后统一分块下发）。"""
+    create() 在本生成器的首次迭代时执行——鉴权/额度错误在这里抛出。
+    调用方保证首个 yield 前不向客户端下发任何字节，故可干净转为 HTTP 400。
+    """
     client = _client_for(api_key)
-    resp = client.chat.completions.create(
-        model=MODEL, messages=messages, temperature=0.85, stream=True,
+    stream = client.chat.completions.create(
+        model=MODEL, messages=messages, temperature=0.85,
+        max_tokens=NARRATIVE_MAX_TOKENS, stream=True,
     )
-    parts = []
-    for chunk in resp:
+    buf = ""
+    for chunk in stream:
         if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
-            parts.append(chunk.choices[0].delta.content)
-    return "".join(parts)
+            buf += chunk.choices[0].delta.content
+            if len(buf) >= flush:
+                yield buf
+                buf = ""
+    if buf:
+        yield buf
 
 
 def _call_settle(messages: list[dict], api_key: str | None = None) -> dict:
@@ -110,6 +118,7 @@ def _call_settle(messages: list[dict], api_key: str | None = None) -> dict:
         try:
             resp = client.chat.completions.create(
                 model=MODEL, messages=messages, temperature=0.3,
+                max_tokens=SETTLE_MAX_TOKENS,
                 response_format={"type": "json_object"},
             )
             text = resp.choices[0].message.content or "{}"
@@ -135,7 +144,12 @@ def _load_session(session_id: str) -> dict:
 
 
 def _run_turn(session_id: str, player_action: str, opening: bool = False, api_key: str | None = None):
-    """生成叙述 + 结算，应用状态，返回 SSE 生成器。"""
+    """生成叙述 + 结算，应用状态，返回 SSE 生成器。
+
+    叙述改为边生成边下发（真流式）：旧实现把叙述+结算两次 LLM 调用都放在
+    返回生成器之前，玩家要干等整段生成完才看到第一个字——这是"生成慢"
+    的主要感知来源。现在首个 token 一到就推给前端。
+    """
     sess = _load_session(session_id)
     state, base_history = sess["state"], list(sess["history"])
 
@@ -147,31 +161,37 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False, api_ke
         turn_history = base_history + [user_msg]
         msgs = build_narrative_messages(state, turn_history, player_action)
 
-    try:
-        narrative = _call_narrative(msgs, api_key)
-        settle_msgs = build_settle_messages(state, turn_history, narrative)
-        settle = _call_settle(settle_msgs, api_key)
-    except Exception as e:
-        # 失败时不写 history，避免玩家重试时重复追加同一行动
-        raise HTTPException(400, _friendly_err(e))
-
-    options = settle.get("options") or [{"label": "A", "text": "继续前行"}]
-    apply_delta(state, settle.get("state_delta") or {})
-
-    turn_history = turn_history + [json.dumps({"role": "assistant", "content": narrative}, ensure_ascii=False)]
-    # 持久化最后选项，供"继续游戏"恢复
-    state["meta"]["last_options"] = options
-    sess["last_options"] = options
-    sess["history"] = turn_history
-    sess["state"] = state
-
-    # 每 10 回合自动存档
-    if state["meta"]["turn"] % 10 == 0:
-        sm.create_savepoint(session_id, state, turn_history)
-
     def gen():
-        for chunk in _text_chunks(narrative):
-            yield _sse("text", {"content": chunk})
+        try:
+            # ① 叙述：边生成边转发，玩家 2 秒内看到第一个字
+            parts = []
+            for piece in _stream_narrative(msgs, api_key):
+                parts.append(piece)
+                yield _sse("text", {"content": piece})
+            narrative = "".join(parts)
+            # ② 结算：需完整叙述后才能算状态增量（失败自愈为 {}，不影响本回合结束）
+            settle_msgs = build_settle_messages(state, turn_history, narrative)
+            settle = _call_settle(settle_msgs, api_key)
+        except Exception as e:
+            # 失败时不写 history，避免玩家重试时重复追加同一行动。
+            # 若尚未下发任何字节，此处可干净转为 HTTP 400；若已下发则连接中断，客户端按超时处理。
+            raise HTTPException(400, _friendly_err(e))
+
+        options = settle.get("options") or [{"label": "A", "text": "继续前行"}]
+        apply_delta(state, settle.get("state_delta") or {})
+
+        # 注意：turn_history 来自闭包，这里只读；写入用新变量，避免遮蔽闭包变量
+        new_history = turn_history + [json.dumps({"role": "assistant", "content": narrative}, ensure_ascii=False)]
+        # 持久化最后选项，供"继续游戏"恢复
+        state["meta"]["last_options"] = options
+        sess["last_options"] = options
+        sess["history"] = new_history
+        sess["state"] = state
+
+        # 每 10 回合自动存档
+        if state["meta"]["turn"] % 10 == 0:
+            sm.create_savepoint(session_id, state, new_history)
+
         yield _sse("delta", {
             "state": state,
             "options": options,
