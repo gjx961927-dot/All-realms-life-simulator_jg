@@ -1,0 +1,25 @@
+# ── 密钥与本地配置 ──────────────
+.env
+!.env.example
+
+# ── Python ──────────────────────
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# ── 游戏存档数据（不提交） ──────
+backend/data/
+
+# ── Node ────────────────────────
+node_modules/
+dist/
+.output/
+
+# ── 系统/IDE ────────────────────
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.vscode/
