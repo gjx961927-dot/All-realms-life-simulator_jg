@@ -29,7 +29,7 @@ async function onCardConfirm() {
         game.notes = d.notes || []
         game.event = d.event || ''
       },
-      onDone: () => { ui.view = 'game'; game.streaming = false; game.turnDone = true },
+      onDone: () => { ui.view = 'game'; ui.busy = false; game.streaming = false; game.turnDone = true },
     })
   } catch (e) {
     ui.busy = false
