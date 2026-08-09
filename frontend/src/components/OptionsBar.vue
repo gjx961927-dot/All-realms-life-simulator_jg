@@ -1,0 +1,40 @@
+<script setup>
+import { ref } from 'vue'
+import { game } from '../store'
+
+const emit = defineEmits(['choose'])
+const freeInput = ref('')
+
+function onFreeSubmit() {
+  const text = freeInput.value.trim()
+  if (!text) return
+  emit('choose', text)
+  freeInput.value = ''
+}
+</script>
+
+<template>
+  <div class="border-t border-stone-800 bg-stone-950/90 px-4 py-4">
+    <div class="max-w-3xl mx-auto space-y-3">
+      <!-- 选项胶囊 -->
+      <div v-if="game.options.length && game.turnDone" class="flex flex-wrap gap-2">
+        <button v-for="opt in game.options" :key="opt.label"
+          @click="emit('choose', opt.label)"
+          class="px-4 py-2 rounded-full border border-amber-700/70 text-sm text-amber-100
+                 hover:bg-amber-900/40 hover:border-amber-500 transition text-left">
+          <span class="font-bold text-amber-400 mr-1">[{{ opt.label }}]</span>{{ opt.text }}
+        </button>
+      </div>
+      <!-- 自由输入 -->
+      <form @submit.prevent="onFreeSubmit" class="flex gap-2">
+        <input v-model="freeInput"
+          :placeholder="game.turnDone ? '输入你的行动，或：存档 / 查看笔记 / 快进到X / 切换方向…' : '世界正在书写…'"
+          :disabled="!game.turnDone"
+          class="flex-1 bg-stone-900 border border-stone-700 rounded px-3 py-2 text-stone-200
+                 disabled:opacity-40 placeholder-stone-600" />
+        <button type="submit" :disabled="!game.turnDone || !freeInput.trim()"
+          class="px-4 py-2 rounded bg-amber-600 text-stone-950 font-medium disabled:opacity-30">行动</button>
+      </form>
+    </div>
+  </div>
+</template>

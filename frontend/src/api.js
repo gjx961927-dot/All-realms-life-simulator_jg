@@ -40,6 +40,8 @@ export const api = {
   saves: () => fetch('/api/saves').then(r => r.json()),
   save: (session_id) =>
     fetch('/api/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id }) }).then(r => r.json()),
+  resume: (session_id) =>
+    fetch('/api/resume', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id }) }).then(r => r.json()),
   load: (savepoint_id) =>
     fetch('/api/load', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ savepoint_id }) }).then(r => r.json()),
   del: (session_id) =>
