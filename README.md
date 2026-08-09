@@ -1,0 +1,124 @@
+# 斗罗大陆人生模拟器
+
+AI 驱动的沉浸式文字 RPG 网页游戏。以《斗罗大陆》第一部为世界背景，你可以扮演穿越者、重生者或土著，从出身、秘密、特质到武魂天赋，逐步塑造属于自己的人生。故事的每一步由 DeepSeek 大模型实时生成，并通过流式叙述呈现。
+
+## 功能
+
+- **角色创建向导**：出身 · 执念秘密 · 特质 · 天赋档与武魂 · 财富，五步定制后生成角色档案卡
+- **AI 世界引擎**：两阶段调用——先流式生成叙述（文风符合规则书），再结算状态变动
+- **状态权威在后端**：金币 / 魂力 / 好感度 / 魂环 / 位置 / 日期等状态由 FastAPI 全权持有，AI 只提交增量，后端校验钳制后落账
+- **好感度系统**：与主要角色互动积累好感，久不联系会缓慢衰减
+- **魂环机制**：按年限上限依次解锁（423 / 764 / 1760 / 5000 / 12000 / 20000 / 50000 / 80000 / 100000 年）
+- **存档 / 读档**：JSON 存档 + 每回合存档点，随时继续游戏
+- **打字机流式渲染**：叙述逐字出现，配合 Markdown 渲染
+
+## 架构
+
+```
+┌─────────────┐   SSE (text/delta/done)   ┌──────────────┐   HTTPS    ┌────────────┐
+│ Vue 3 前端   │ ───────────────────────► │ FastAPI 后端  │ ────────► │ DeepSeek   │
+│ Vite + Tail │ ◄─────────────────────── │ 状态账本+引擎  │ ◄──────── │ deepseek-  │
+│ 打字机渲染    │                          │ (权威状态)     │           │ chat       │
+└─────────────┘                          └──────────────┘           └────────────┘
+        ▲                                       │
+        │                                       ▼
+   vite proxy /api → :8000              data/saves/<session>/  (state.json,
+        │                                        history.jsonl, savepoints/)
+        └────── 浏览器（localhost:5173）
+```
+
+- 后端是**唯一权威状态**。每次回合：① 流式叙述（temperature 0.85）→ ② 结算 JSON（temperature 0.3，强制 JSON 输出）→ ③ `apply_delta` 校验并落账。
+- 状态增量使用固定英文 key：`gold / silver / copper / soul_level / affection / location / date / month_delta / inventory_add / inventory_remove / notes_add / soul_ring_add`，越权或非法的增量会被后端钳制。
+
+## 目录结构
+
+```
+backend/
+  main.py                 FastAPI 路由（health/saves/new-game/act/resume/save/load/delete）+ SSE
+  game/
+    state_schema.py       状态默认值、增量校验、魂环年限上限、好感角色
+    game_engine.py        落账引擎（月份推进、好感衰减、增量钳制）
+    save_manager.py       JSON 存档 / 读档 / 存档点
+    prompt_builder.py     规则书系统提示 + 两阶段消息组装
+  prompts/
+    system_prompt.txt     完整规则书 + 输出契约
+  tests/                  16 个单元测试（pytest）
+  requirements.txt
+  .env.example
+frontend/
+  src/
+    api.js                fetch SSE 解析 + API 封装
+    store.js              响应式全局状态（game / ui）
+    App.vue               视图路由（home/create/review/game）
+    views/                HomeView · GameView
+    components/           创建向导 / 档案卡 / 叙述流 / 选项栏 / 状态栏 / 存档面板
+  vite.config.js          开发代理 /api → 127.0.0.1:8000
+  package.json
+```
+
+## 快速开始
+
+### 0. 前置
+
+- Python 3.10+
+- [bun](https://bun.sh)（或 npm）
+
+### 1. 后端
+
+```bash
+cd backend
+python -m venv .venv
+source .venv/Scripts/activate      # Windows Git Bash
+pip install -r requirements.txt
+
+# 配置 DeepSeek API Key
+cp .env.example .env
+# 编辑 .env，填入 DEEPSEEK_API_KEY=sk-...
+
+uvicorn main:app --port 8000
+```
+
+### 2. 前端
+
+```bash
+cd frontend
+bun install        # 或 npm install
+bun run dev        # 或 npm run dev → http://localhost:5173
+```
+
+打开 http://localhost:5173 开始游戏。开发模式下 `/api` 由 vite 自动代理到 `:8000`。
+
+## API
+
+| 端点 | 方法 | 说明 |
+|---|---|---|
+| `/api/health` | GET | 健康检查 |
+| `/api/saves` | GET | 存档列表 |
+| `/api/new-game` | POST | 开始新游戏，SSE 流式返回开场叙述 |
+| `/api/act` | POST | 提交行动，SSE 流式返回新叙述 |
+| `/api/resume` | POST | 继续游戏（返回状态 + 上轮叙述 + 选项，不调 AI） |
+| `/api/save` | POST | 保存当前进度（存档点） |
+| `/api/load` | POST | 加载指定存档点 |
+| `/api/delete` | POST | 删除会话 |
+
+SSE 事件：`event: text`（叙述片段）→ `event: delta`（`{state, options, notes, event}`）→ `event: done`。
+
+## 测试
+
+```bash
+cd backend
+pytest -q
+# 16 passed
+```
+
+## 环境变量
+
+| 变量 | 说明 |
+|---|---|
+| `DEEPSEEK_API_KEY` | DeepSeek API Key（必填） |
+
+> `.env` 已被 `.gitignore` 忽略，不会入库。真实 key 请勿提交。
+
+## 技术栈
+
+FastAPI · uvicorn · openai (DeepSeek 兼容) · SSE · Vue 3 · Vite · Tailwind CSS · markdown-it · bun

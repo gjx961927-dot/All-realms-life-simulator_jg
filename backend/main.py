@@ -126,6 +126,8 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False):
     apply_delta(state, settle.get("state_delta") or {})
 
     history.append(json.dumps({"role": "assistant", "content": narrative}, ensure_ascii=False))
+    # 持久化最后选项，供"继续游戏"恢复
+    state["meta"]["last_options"] = options
     sess["last_options"] = options
     sess["history"] = history
     sess["state"] = state
@@ -178,6 +180,26 @@ def act(req: ActRequest):
     gen = _run_turn(req.session_id, req.action)
     return StreamingResponse(gen, media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/resume")
+def resume(req: SessionRequest):
+    """继续游戏：返回最新状态、上轮叙述与选项（不调 AI）。"""
+    sess = _load_session(req.session_id)
+    state = sess["state"]
+    # 上一条 assistant 叙述
+    last_narrative = ""
+    for line in reversed(sess["history"]):
+        try:
+            e = json.loads(line)
+            if e.get("role") == "assistant":
+                last_narrative = e["content"]
+                break
+        except json.JSONDecodeError:
+            continue
+    options = state.get("meta", {}).get("last_options") or sess["last_options"] or []
+    return {"session_id": req.session_id, "state": state,
+            "last_narrative": last_narrative, "last_options": options}
 
 
 @app.post("/api/save")
