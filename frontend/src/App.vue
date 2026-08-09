@@ -1,6 +1,6 @@
 <script setup>
 import { ref, onMounted } from 'vue'
-import { ui, game, draft, setGameState } from './store'
+import { ui, game, draft, setGameState, commitTurn } from './store'
 import { postSse, api } from './api'
 import HomeView from './views/HomeView.vue'
 import GameView from './views/GameView.vue'
@@ -15,19 +15,22 @@ function onCardBack() { ui.view = 'create' }
 
 async function onCardConfirm() {
   ui.busy = true
-  // 准备新回合
+  // 准备新回合（清空旧会话残留）
   game.streaming = true
   game.turnDone = false
   game.narrative = ''
   game.options = []
+  game.turns = []
+  game.canUndo = false
+  game.error = ''
   try {
     await postSse('/api/new-game', { archive: archive.value, api_key: draft.apiKey?.trim() || null }, {
       onText: (t) => { game.narrative += t },
       onDelta: (d) => {
         setGameState(d.state)
+        commitTurn({ narrative: game.narrative, options: d.options, notes: d.notes, event: d.event, choice: null })
         game.options = d.options || []
-        game.notes = d.notes || []
-        game.event = d.event || ''
+        game.canUndo = !!d.can_undo
       },
       onDone: () => { ui.view = 'game'; ui.busy = false; game.streaming = false; game.turnDone = true },
     })

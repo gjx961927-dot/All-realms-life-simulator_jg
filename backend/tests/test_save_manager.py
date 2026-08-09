@@ -30,3 +30,30 @@ def test_savepoint_and_list():
         assert any(x["session_id"] == sid for x in listed)
         loaded = sm.load_savepoint(sp["id"])
         assert loaded["state"]["character"]["name"] == "B"
+
+
+def test_turns_roundtrip():
+    with tempfile.TemporaryDirectory() as td:
+        sm.SAVES_DIR = Path(td)
+        sid = "test-turns"
+        turns = [{"narrative": "n", "options": [], "notes": [], "event": "", "choice": None}]
+        undo = [{"state": {"meta": {"turn": 1}}, "history": [], "options": []}]
+        sm.save_turns(sid, turns, undo)
+        t, u = sm.load_turns(sid)
+        assert t == turns
+        assert u == undo
+
+
+def test_savepoint_with_turns_and_old_compat():
+    with tempfile.TemporaryDirectory() as td:
+        sm.SAVES_DIR = Path(td)
+        st = default_state({"character": {"name": "C"}})
+        turns = [{"narrative": "n1", "options": [], "notes": [], "event": "", "choice": None}]
+        sp = sm.create_savepoint("sp-new", st, [], turns)
+        loaded = sm.load_savepoint(sp["id"])
+        assert loaded["turns"] == turns
+
+        # 旧存档（无 turns 字段）向后兼容
+        sp2 = sm.create_savepoint("sp-old", st, [])
+        loaded2 = sm.load_savepoint(sp2["id"])
+        assert "turns" not in loaded2

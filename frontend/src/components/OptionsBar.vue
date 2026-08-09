@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 import { game } from '../store'
 
-const emit = defineEmits(['choose'])
+const emit = defineEmits(['choose', 'undo'])
 const freeInput = ref('')
 
 function onFreeSubmit() {
@@ -23,6 +23,13 @@ function onFreeSubmit() {
           class="px-4 py-2 rounded-full border border-amber-700/70 text-sm text-amber-100
                  hover:bg-amber-900/40 hover:border-amber-500 transition text-left">
           <span class="font-bold text-amber-400 mr-1">[{{ opt.label }}]</span>{{ opt.text }}
+        </button>
+        <!-- 后悔：退回上一回合 -->
+        <button v-if="game.canUndo" @click="emit('undo')"
+          class="px-4 py-2 rounded-full border border-dashed border-stone-600 text-sm text-stone-400
+                 hover:border-amber-600 hover:text-amber-200 transition text-left"
+          title="撤销上一次选择，回到上一回合的选项">
+          ↩ 后悔
         </button>
       </div>
       <!-- 自由输入 -->

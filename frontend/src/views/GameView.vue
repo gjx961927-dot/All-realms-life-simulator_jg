@@ -1,10 +1,21 @@
 <script setup>
-import { game, ui, draft } from '../store'
-import { postSse } from '../api'
+import { game, ui, draft, commitTurn } from '../store'
+import { postSse, api } from '../api'
+import { renderMd } from '../md'
 import NarrativeStream from '../components/NarrativeStream.vue'
 import OptionsBar from '../components/OptionsBar.vue'
 import StatusPanel from '../components/StatusPanel.vue'
 import SavePanel from '../components/SavePanel.vue'
+
+function setState(state) {
+  game.state = state
+  if (state?.meta?.session_id) game.sessionId = state.meta.session_id
+}
+
+// 后端返回的 turns 不含渲染后的 html，此处补齐
+function hydrateTurns(turns) {
+  return (turns || []).map(t => ({ ...t, html: renderMd(t.narrative) }))
+}
 
 function submit(action) {
   if (game.streaming || !game.sessionId) return
@@ -12,35 +23,49 @@ function submit(action) {
   game.turnDone = false
   game.narrative = ''
   game.options = []
-  game.notes = []
-  game.event = ''
+  game.error = ''
 
   postSse('/api/act', { session_id: game.sessionId, action, api_key: draft.apiKey?.trim() || null }, {
     onText: (t) => { game.narrative += t },
     onDelta: (d) => {
       setState(d.state)
+      // 文字不丢：叙述生成完立刻压进回合记录，下一回合不再覆盖
+      commitTurn({ narrative: game.narrative, options: d.options, notes: d.notes, event: d.event, choice: action })
       game.options = d.options || []
-      game.notes = d.notes || []
-      game.event = d.event || ''
+      game.canUndo = !!d.can_undo
     },
     onDone: () => { game.streaming = false; game.turnDone = true },
   }).catch((e) => {
     game.streaming = false
     game.turnDone = true
-    game.narrative = `⚠️ ${e.message}`
+    game.error = e.message
     alert(e.message)
   })
 }
 
-function setState(state) {
-  game.state = state
-  if (state?.meta?.session_id) game.sessionId = state.meta.session_id
+// "后悔"：退回上一回合，状态/选项/叙述全部还原（后端不调 AI，即时返回）
+async function undo() {
+  if (game.streaming || !game.sessionId || !game.canUndo) return
+  try {
+    const d = await api.undo(game.sessionId)
+    setState(d.state)
+    game.turns = hydrateTurns(d.turns)
+    game.options = d.options || []
+    game.narrative = ''
+    game.canUndo = !!d.can_undo
+    game.error = ''
+    game.turnDone = true
+    game.streaming = false
+  } catch (e) { alert(e.message) }
 }
 
 function onResume(payload) {
   setState(payload.state)
-  game.narrative = payload.narrative || ''
+  game.turns = hydrateTurns(payload.turns)
+  game.narrative = ''
   game.options = payload.options || []
+  game.canUndo = !!payload.canUndo
+  game.error = ''
   game.turnDone = true
   game.streaming = false
 }
@@ -61,7 +86,7 @@ function onResume(payload) {
     <NarrativeStream />
 
     <!-- 选项与输入 -->
-    <OptionsBar @choose="submit" />
+    <OptionsBar @choose="submit" @undo="undo" />
 
     <!-- 折叠状态栏 + 存档面板 -->
     <StatusPanel />

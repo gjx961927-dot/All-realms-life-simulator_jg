@@ -1,0 +1,174 @@
+""""后悔"（回合回退）功能端到端测试：new-game → act → undo → 状态/选项/回合记录还原。
+
+用 TestClient + monkeypatch 把两次 LLM 调用（叙述流、结算 JSON）替换为固定返回，
+不触网、不耗额度。
+"""
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import pytest
+from fastapi.testclient import TestClient
+
+import main
+from game import save_manager as sm
+
+
+def _fake_stream(messages, api_key=None, flush=48):
+    yield "这是一段测试叙述，讲述主角此刻的处境。"
+
+
+def _fake_settle(messages, api_key=None):
+    return {
+        "options": [{"label": "A", "text": "测试A"}, {"label": "B", "text": "测试B"}],
+        "state_delta": {"gold": 10},
+        "notes": ["一条测试笔记"],
+        "event": "测试事件",
+    }
+
+
+@pytest.fixture()
+def client(monkeypatch, tmp_path):
+    monkeypatch.setattr(sm, "SAVES_DIR", tmp_path)
+    main._SESSIONS.clear()
+    monkeypatch.setattr(main, "_stream_narrative", _fake_stream)
+    monkeypatch.setattr(main, "_call_settle", _fake_settle)
+    return TestClient(main.app)
+
+
+def _delta_of(resp_text):
+    """从 SSE 响应文本中取出 event: delta 的 data 对象。"""
+    for block in resp_text.split("\n\n"):
+        if block.startswith("event: delta"):
+            for line in block.splitlines():
+                if line.startswith("data:"):
+                    return json.loads(line[5:].strip())
+    return None
+
+
+def _new_game(c, sid="t1"):
+    resp = c.post("/api/new-game", json={
+        "archive": {
+            "character": {"name": "测试", "innate_soul_power": 5, "origin": "平民"},
+            "start_location": "诺丁城",
+        },
+        "session_id": sid,  # session_id 在 body 顶层，服务端据此创建会话
+    })
+    assert resp.status_code == 200, resp.text
+    return _delta_of(resp.text)
+
+
+def _act(c, sid, action):
+    resp = c.post("/api/act", json={"session_id": sid, "action": action})
+    assert resp.status_code == 200, resp.text
+    return _delta_of(resp.text)
+
+
+def test_new_game_has_no_undo(client):
+    d = _new_game(client)
+    assert d["can_undo"] is False  # 开场回合不可撤销
+    r = client.post("/api/undo", json={"session_id": "t1"})
+    assert r.status_code == 400
+
+
+def test_undo_after_act_restores_previous_turn(client):
+    d0 = _new_game(client)
+    s0 = d0["state"]
+    gold0 = s0["resources"]["gold"]
+    turn0 = s0["meta"]["turn"]
+
+    d1 = _act(client, "t1", "赚钱")
+    assert d1["can_undo"] is True
+    s1 = d1["state"]
+    assert s1["meta"]["turn"] == turn0 + 1
+    assert s1["resources"]["gold"] == gold0 + 10
+
+    u = client.post("/api/undo", json={"session_id": "t1"})
+    assert u.status_code == 200
+    data = u.json()
+    assert data["state"]["meta"]["turn"] == turn0
+    assert data["state"]["resources"]["gold"] == gold0
+    assert data["can_undo"] is False
+    assert len(data["turns"]) == 1  # 只剩开场回合
+    assert data["turns"][0]["choice"] is None
+
+    # 已退无可退，再次后悔应 400
+    r2 = client.post("/api/undo", json={"session_id": "t1"})
+    assert r2.status_code == 400
+
+
+def test_double_undo_back_to_opening(client):
+    _new_game(client)
+    _act(client, "t1", "第一次行动")
+    d2 = _act(client, "t1", "第二次行动")
+    assert d2["state"]["meta"]["turn"] == 3
+
+    u1 = client.post("/api/undo", json={"session_id": "t1"}).json()
+    assert u1["state"]["meta"]["turn"] == 2
+    assert len(u1["turns"]) == 2
+
+    u2 = client.post("/api/undo", json={"session_id": "t1"}).json()
+    assert u2["state"]["meta"]["turn"] == 1
+    assert len(u2["turns"]) == 1
+
+    r = client.post("/api/undo", json={"session_id": "t1"})
+    assert r.status_code == 400
+
+
+def test_resume_returns_turns_and_can_undo(client):
+    _new_game(client)
+    _act(client, "t1", "行动")
+    r = client.post("/api/resume", json={"session_id": "t1"})
+    data = r.json()
+    assert len(data["turns"]) == 2
+    assert data["can_undo"] is True
+    assert data["turns"][-1]["choice"] == "行动"
+    assert data["turns"][-1]["options"] == [{"label": "A", "text": "测试A"},
+                                            {"label": "B", "text": "测试B"}]
+
+
+def test_cold_start_restores_turns_and_undo(client):
+    _new_game(client)
+    _act(client, "t1", "行动")
+    # 模拟服务重启：清空内存会话，从磁盘恢复
+    main._SESSIONS.clear()
+    r = client.post("/api/resume", json={"session_id": "t1"})
+    data = r.json()
+    assert len(data["turns"]) == 2
+    assert data["can_undo"] is True  # undo_stack 也落盘了
+
+    u = client.post("/api/undo", json={"session_id": "t1"}).json()
+    assert len(u["turns"]) == 1
+
+
+def test_save_then_load_preserves_turns_resets_undo(client):
+    _new_game(client)
+    _act(client, "t1", "行动")
+    sp = client.post("/api/save", json={"session_id": "t1"}).json()["savepoint"]
+    r = client.post("/api/load", json={"savepoint_id": sp["id"]})
+    data = r.json()
+    assert len(data["turns"]) == 2
+    assert data["can_undo"] is False  # 存档点恢复后撤销栈重新开始
+    assert data["state"]["meta"]["turn"] == 2
+
+
+def test_act_undo_act_again_roundtrip(client):
+    """后悔后换个选项再走：快照栈应与新分支对齐。"""
+    _new_game(client)
+    _act(client, "t1", "行动A")
+    d2 = _act(client, "t1", "行动B")
+    assert d2["state"]["meta"]["turn"] == 3
+
+    u = client.post("/api/undo", json={"session_id": "t1"}).json()
+    assert u["state"]["meta"]["turn"] == 2
+    assert u["options"][0]["text"] == "测试A"
+
+    d3 = _act(client, "t1", "新行动")
+    assert d3["state"]["meta"]["turn"] == 3
+
+    # 再后悔应回到 turn 2，而不是 1（新的分支只叠了一层快照）
+    u2 = client.post("/api/undo", json={"session_id": "t1"}).json()
+    assert u2["state"]["meta"]["turn"] == 2
+    assert len(u2["turns"]) == 2

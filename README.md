@@ -10,6 +10,8 @@ AI 驱动的沉浸式文字 RPG 网页游戏。以《斗罗大陆》第一部为
 - **好感度系统**：与主要角色互动积累好感，久不联系会缓慢衰减
 - **魂环机制**：按年限上限依次解锁（423 / 764 / 1760 / 5000 / 12000 / 20000 / 50000 / 80000 / 100000 年）
 - **存档 / 读档**：JSON 存档 + 每回合存档点，随时继续游戏
+- **回合记录不丢**：每回合叙述生成完自动存档为完整记录，滚动回放全程，新回合不再覆盖旧文字
+- **后悔（回合回退）**：每次选项生成后多一个"后悔"，点选即可退回上一回合——状态、选项、叙述全部还原，可连续后悔，最多 20 层
 - **真流式叙述**：DeepSeek 边生成、边推给前端，约 2 秒出现第一个字，叙述在打字机渲染中实时生长
 - **限长保速**：叙述/结算都有 token 上限，单回合稳定在数秒内完成，不随剧情膨胀失控
 
@@ -43,7 +45,7 @@ backend/
     prompt_builder.py     规则书系统提示 + 两阶段消息组装
   prompts/
     system_prompt.txt     完整规则书 + 输出契约
-  tests/                  16 个单元测试（pytest）
+  tests/                  32 个单元测试（pytest，含"后悔"回退端到端用例）
   requirements.txt
   .env.example
 frontend/
@@ -97,19 +99,20 @@ bun run dev        # 或 npm run dev → http://localhost:5173
 | `/api/saves` | GET | 存档列表 |
 | `/api/new-game` | POST | 开始新游戏，SSE 流式返回开场叙述 |
 | `/api/act` | POST | 提交行动，SSE 流式返回新叙述 |
-| `/api/resume` | POST | 继续游戏（返回状态 + 上轮叙述 + 选项，不调 AI） |
+| `/api/resume` | POST | 继续游戏（返回状态 + 回合记录 + 选项，不调 AI） |
+| `/api/undo` | POST | "后悔"：退回上一回合（还原状态/选项/回合记录，不调 AI） |
 | `/api/save` | POST | 保存当前进度（存档点） |
 | `/api/load` | POST | 加载指定存档点 |
 | `/api/delete` | POST | 删除会话 |
 
-SSE 事件：`event: text`（叙述片段）→ `event: delta`（`{state, options, notes, event}`）→ `event: done`。
+SSE 事件：`event: text`（叙述片段）→ `event: delta`（`{state, options, notes, event, can_undo}`）→ `event: done`。`can_undo` 为 true 时前端显示"后悔"选项。
 
 ## 测试
 
 ```bash
 cd backend
 pytest -q
-# 16 passed
+# 32 passed
 ```
 
 ## BYOK：玩家自带 API Key

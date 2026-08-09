@@ -31,7 +31,7 @@ async function doResume(sid) {
     const d = await api.resume(sid)
     setGameState(d.state)
     ui.showSave = false
-    emit('resume', { state: d.state, narrative: d.last_narrative, options: d.last_options })
+    emit('resume', { state: d.state, narrative: d.last_narrative, options: d.last_options, turns: d.turns, canUndo: d.can_undo })
   } catch (e) { msg.value = e.message } finally { loading.value = false }
 }
 

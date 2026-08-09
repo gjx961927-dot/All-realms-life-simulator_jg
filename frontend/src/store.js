@@ -1,16 +1,31 @@
 import { reactive } from 'vue'
+import { renderMd } from './md'
 
 // 游戏会话状态（权威数据来自后端 delta 事件）
 export const game = reactive({
   sessionId: null,
   state: null,        // 后端权威 state（character/rings/resources/affection...）
-  narrative: '',      // 当前回合完整叙述
+  narrative: '',      // 当前正在流式的叙述（已完成的回合存进 turns）
   streaming: false,   // 是否正在流式输出
   options: [],        // 当前可用选项 [{label, text}]
-  notes: [],          // 本轮新笔记
-  event: '',          // 本轮随机事件
+  turns: [],          // 已完成的回合记录 [{narrative, html, options, notes, event, choice}]
+  canUndo: false,     // 是否可"后悔"（回到上一回合）
+  error: '',          // 上次失败的提示（渲染在叙述流顶部）
   turnDone: false,    // 本轮是否可操作
 })
+
+// 回合完成：把叙述 + 本轮信息压进回合记录（文字不再被下一回合覆盖），并清空流式区
+export function commitTurn({ narrative, options, notes, event, choice }) {
+  game.turns.push({
+    narrative,
+    options: options || [],
+    notes: notes || [],
+    event: event || '',
+    choice: choice || null,
+    html: renderMd(narrative),
+  })
+  game.narrative = ''
+}
 
 export const ui = reactive({
   view: 'home',       // home | create | review | game

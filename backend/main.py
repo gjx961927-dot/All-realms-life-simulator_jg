@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import uuid
+from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
 
@@ -61,8 +62,24 @@ def _friendly_err(e: Exception) -> str:
         return "DeepSeek 额度不足或触发限流。若用的是别人的 Key，请换一个；或稍等片刻再试。"
     return f"DeepSeek 调用失败：{e}"
 
-# 会话内存缓存：session_id -> {"state","history","archive","last_options"}
+# 会话内存缓存：session_id -> {"state","history","archive","last_options","turns","undo_stack"}
 _SESSIONS: dict[str, dict] = {}
+
+# 撤销栈上限：最多可连续"后悔" 20 回合，防止无界膨胀
+UNDO_LIMIT = 20
+
+
+def _new_session(state: dict, history: list, archive: dict,
+                 turns: list | None = None, undo_stack: list | None = None) -> dict:
+    """构造会话对象。turns=回合记录（回放/续玩用），undo_stack="后悔"快照栈。"""
+    return {
+        "state": state,
+        "history": list(history),
+        "archive": archive,
+        "last_options": state.get("meta", {}).get("last_options") or [],
+        "turns": turns if turns is not None else [],
+        "undo_stack": undo_stack if undo_stack is not None else [],
+    }
 
 
 class NewGameRequest(BaseModel):
@@ -136,7 +153,8 @@ def _load_session(session_id: str) -> dict:
     # 冷启动：从磁盘恢复
     try:
         state, history = sm.load_state(session_id)
-        sess = {"state": state, "history": history, "archive": {}, "last_options": []}
+        turns, undo_stack = sm.load_turns(session_id)
+        sess = _new_session(state, history, {}, turns=turns, undo_stack=undo_stack)
         _SESSIONS[session_id] = sess
         return sess
     except Exception:
@@ -178,6 +196,17 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False, api_ke
             raise HTTPException(400, _friendly_err(e))
 
         options = settle.get("options") or [{"label": "A", "text": "继续前行"}]
+
+        # "后悔"快照：在 apply_delta 落账前保存上一回合的完整状态、历史与选项。
+        # 开场回合没有"上一回合"，不可撤销，故跳过。
+        if not opening:
+            sess["undo_stack"].append({
+                "state": deepcopy(state),
+                "history": list(base_history),
+                "options": list(sess["last_options"]),
+            })
+            sess["undo_stack"] = sess["undo_stack"][-UNDO_LIMIT:]
+
         apply_delta(state, settle.get("state_delta") or {})
 
         # 注意：turn_history 来自闭包，这里只读；写入用新变量，避免遮蔽闭包变量
@@ -187,16 +216,26 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False, api_ke
         sess["last_options"] = options
         sess["history"] = new_history
         sess["state"] = state
+        # 回合记录：文字不丢——每次生成完压进 turns，前端回放完整叙述
+        sess["turns"].append({
+            "narrative": narrative,
+            "options": options,
+            "notes": settle.get("notes", []),
+            "event": settle.get("event", ""),
+            "choice": None if opening else player_action,
+        })
+        sm.save_turns(session_id, sess["turns"], sess["undo_stack"])
 
-        # 每 10 回合自动存档
+        # 每 10 回合自动存档（带上回合记录）
         if state["meta"]["turn"] % 10 == 0:
-            sm.create_savepoint(session_id, state, new_history)
+            sm.create_savepoint(session_id, state, new_history, sess["turns"])
 
         yield _sse("delta", {
             "state": state,
             "options": options,
             "notes": settle.get("notes", []),
             "event": settle.get("event", ""),
+            "can_undo": bool(sess["undo_stack"]),
         })
         yield "event: done\ndata: {}\n\n"
 
@@ -221,7 +260,8 @@ def new_game(req: NewGameRequest):
     archive["created_at"] = datetime.now().isoformat()
     state = default_state(archive)
     sm.save_state(session_id, state, [])
-    _SESSIONS[session_id] = {"state": state, "history": [], "archive": archive, "last_options": []}
+    sm.save_turns(session_id, [], [])
+    _SESSIONS[session_id] = _new_session(state, [], archive)
     gen = _run_turn(session_id, "", opening=True, api_key=req.api_key)
     return StreamingResponse(gen, media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
@@ -237,10 +277,10 @@ def act(req: ActRequest):
 
 @app.post("/api/resume")
 def resume(req: SessionRequest):
-    """继续游戏：返回最新状态、上轮叙述与选项（不调 AI）。"""
+    """继续游戏：返回最新状态、回合记录与当前选项（不调 AI）。"""
     sess = _load_session(req.session_id)
     state = sess["state"]
-    # 上一条 assistant 叙述
+    # 上一条 assistant 叙述（兼容旧字段）
     last_narrative = ""
     for line in reversed(sess["history"]):
         try:
@@ -252,14 +292,35 @@ def resume(req: SessionRequest):
             continue
     options = state.get("meta", {}).get("last_options") or sess["last_options"] or []
     return {"session_id": req.session_id, "state": state,
-            "last_narrative": last_narrative, "last_options": options}
+            "last_narrative": last_narrative, "last_options": options,
+            "turns": sess["turns"], "can_undo": bool(sess["undo_stack"])}
+
+
+@app.post("/api/undo")
+def undo(req: SessionRequest):
+    """"后悔"：退回上一回合。弹出快照栈，还原状态/历史/选项，不调 AI。"""
+    sess = _load_session(req.session_id)
+    if not sess["undo_stack"]:
+        raise HTTPException(400, "没有可撤销的回合")
+    snap = sess["undo_stack"].pop()
+    sess["state"] = snap["state"]
+    sess["history"] = snap["history"]
+    sess["last_options"] = snap["options"]
+    sess["state"]["meta"]["last_options"] = snap["options"]
+    if sess["turns"]:
+        sess["turns"].pop()
+    sm.save_state(req.session_id, sess["state"], sess["history"])
+    sm.save_turns(req.session_id, sess["turns"], sess["undo_stack"])
+    return {"session_id": req.session_id, "state": sess["state"],
+            "options": snap["options"], "turns": sess["turns"],
+            "can_undo": bool(sess["undo_stack"])}
 
 
 @app.post("/api/save")
 def save(req: SessionRequest):
     sess = _load_session(req.session_id)
     state, history = sess["state"], sess["history"]
-    sp = sm.create_savepoint(req.session_id, state, history)
+    sp = sm.create_savepoint(req.session_id, state, history, sess["turns"])
     sm.save_state(req.session_id, state, history)
     return {"savepoint": sp}
 
@@ -268,8 +329,12 @@ def save(req: SessionRequest):
 def load(req: LoadRequest):
     data = sm.load_savepoint(req.savepoint_id)
     sid = req.savepoint_id.split("-")[0]
-    _SESSIONS[sid] = {"state": data["state"], "history": data["history"], "archive": {}, "last_options": []}
-    return {"session_id": sid, "state": data["state"]}
+    # 存档点恢复回合记录；撤销栈无法回放，置空（后悔从当前回合重新开始积累）
+    _SESSIONS[sid] = _new_session(data["state"], data["history"], {},
+                                  turns=data.get("turns", []), undo_stack=[])
+    sm.save_turns(sid, _SESSIONS[sid]["turns"], [])
+    return {"session_id": sid, "state": data["state"],
+            "turns": _SESSIONS[sid]["turns"], "can_undo": False}
 
 
 @app.post("/api/delete")

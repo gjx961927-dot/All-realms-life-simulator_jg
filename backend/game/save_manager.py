@@ -33,13 +33,35 @@ def load_state(session_id: str) -> tuple[dict, list[str]]:
     return state, history
 
 
-def create_savepoint(session_id: str, state: dict, history: list[str]) -> dict:
+def save_turns(session_id: str, turns: list, undo_stack: list) -> Path:
+    """回合记录 + 撤销栈 落盘（turns 供回滚/续玩回放，undo_stack 供"后悔"回退）。"""
+    d = session_dir(session_id)
+    (d / "turns.json").write_text(
+        json.dumps(turns, ensure_ascii=False, indent=2), encoding="utf-8")
+    (d / "undo.json").write_text(
+        json.dumps(undo_stack, ensure_ascii=False, indent=2), encoding="utf-8")
+    return d
+
+
+def load_turns(session_id: str) -> tuple[list, list]:
+    d = session_dir(session_id)
+    tp, up = d / "turns.json", d / "undo.json"
+    turns = json.loads(tp.read_text(encoding="utf-8")) if tp.exists() else []
+    undo = json.loads(up.read_text(encoding="utf-8")) if up.exists() else []
+    return turns, undo
+
+
+def create_savepoint(session_id: str, state: dict, history: list[str],
+                     turns: list | None = None) -> dict:
     d = session_dir(session_id) / "savepoints"
     d.mkdir(exist_ok=True)
     ts = time.strftime("%Y%m%d-%H%M%S")
     sp_id = f"{session_id}-{ts}"
+    payload: dict = {"state": state, "history": history}
+    if turns is not None:
+        payload["turns"] = turns
     (d / f"{sp_id}.json").write_text(
-        json.dumps({"state": state, "history": history}, ensure_ascii=False, indent=2),
+        json.dumps(payload, ensure_ascii=False, indent=2),
         encoding="utf-8")
     return {
         "id": sp_id, "time": ts, "turn": state["meta"]["turn"],
