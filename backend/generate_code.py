@@ -75,7 +75,7 @@ def main(argv: list[str]) -> int:
         print("  " + c)
     if SECRET_KEY == "MySuperSecretSimulatorKey_123":
         print("\n[!] 正在使用默认 SECRET_KEY（仅限本机测试）。正式发码前请在 backend/.env 设置强随机 SECRET_KEY。")
-    print("\n发给顾客后提醒：付款后把码输入游戏内「💳 订阅 / 激活码」，任意设备输入同一码即可。")
+    print("\n发给顾客后提醒：付款后把码输入游戏内「订阅 / 激活码」，任意设备输入同一码即可。")
     return 0
 
 
