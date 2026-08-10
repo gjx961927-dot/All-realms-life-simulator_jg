@@ -4,11 +4,6 @@ import { api } from '../api'
 import { ui, clientId, entitlement, refreshEntitlement, setSubscriptionCode, fmtDate } from '../store'
 import wechatQr from '../assets/wechat-pay-qr.jpg'
 
-// ── 站长收款信息（按需修改）────────────────────────
-// 玩家扫码支付 1 元后，通过下面这行联系方式找站长领激活码。
-// 改成你自己的微信号 / 邮箱 / 二维码等即可。
-const ADMIN_CONTACT = '站长微信'
-
 const code = ref('')
 const busy = ref(false)
 const msg = ref('')            // 错误提示
@@ -135,7 +130,8 @@ const trialLeft = () => Math.max(0, entitlement.trialLimit - entitlement.trialUs
         <img :src="wechatQr" alt="微信收款码" class="w-32 h-32 mx-auto rounded object-contain bg-white p-1 mb-2" />
         <p class="text-sm text-stone-200 font-medium mb-1">微信扫码支付 1 元</p>
         <p class="text-xs text-stone-400 leading-relaxed">
-          支付后加{{ ADMIN_CONTACT }}，发支付截图领取激活码。<br/>
+          扫码支付时在<span class="text-amber-300 font-medium">备注</span>里写「订阅」，<br/>
+          收款方看到后会直接把激活码回复给你。<br/>
           一个码 = 30 天无限游玩，到期后再领新码即可续费。
         </p>
       </div>
