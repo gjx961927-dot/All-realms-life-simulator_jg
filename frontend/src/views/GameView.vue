@@ -1,7 +1,7 @@
 <script setup>
 import { game, ui, draft, commitTurn, clientId, getSubscriptionCode, isGateError, worldName } from '../store'
 import { postSse, api } from '../api'
-import { renderMd } from '../md'
+import { renderMd, stripOptionsBlock } from '../md'
 import NarrativeStream from '../components/NarrativeStream.vue'
 import OptionsBar from '../components/OptionsBar.vue'
 import StatusPanel from '../components/StatusPanel.vue'
@@ -12,9 +12,9 @@ function setState(state) {
   if (state?.meta?.session_id) game.sessionId = state.meta.session_id
 }
 
-// 后端返回的 turns 不含渲染后的 html，此处补齐
+// 后端返回的 turns 不含渲染后的 html，此处补齐（剥掉 AI 自带的选项块，与当前回合显示一致）
 function hydrateTurns(turns) {
-  return (turns || []).map(t => ({ ...t, html: renderMd(t.narrative) }))
+  return (turns || []).map(t => ({ ...t, html: renderMd(stripOptionsBlock(t.narrative)) }))
 }
 
 // 后端 turns 末尾是"当前回合"，前段才是已归档的过往回合（resume/undo 恢复显示用）

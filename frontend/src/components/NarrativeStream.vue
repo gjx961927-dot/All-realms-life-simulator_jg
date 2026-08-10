@@ -2,14 +2,20 @@
 import { ref, computed, watch, nextTick } from 'vue'
 import MarkdownIt from 'markdown-it'
 import { game } from '../store'
-import { stripArtifacts } from '../md'
+import { stripArtifacts, stripOptionsBlock } from '../md'
 
 const md = new MarkdownIt({ breaks: true, linkify: false })
 
 const scroller = ref(null)
 const display = ref('')        // 流式期间的临时 raw 文本
-const finalRendered = ref('')  // 当前回合完成后的 markdown 渲染
 const showStreaming = computed(() => game.streaming || !game.turnDone)
+// 当前回合完成后的 markdown 渲染。用 computed 而非 watcher 填充：
+// 开新世界时正文在进入 game 视图前就已写完，GameView 挂载时 watcher 不会触发，
+// 会导致正文区空白、只剩选项——必须派生自当前状态，挂载即渲染。
+const finalRendered = computed(() => {
+  if (showStreaming.value) return ''
+  return md.render(stripOptionsBlock(game.narrative))
+})
 
 // 距底部多少像素内视为"正在看底部"——只有在此范围内才跟随滚动。
 // 玩家上翻阅读历史时绝不强制拉动，从根上消除"页面跳动"。
@@ -23,15 +29,13 @@ function pin() {
 }
 
 watch(() => game.narrative, async (v) => {
-  display.value = stripArtifacts(v)
-  // 不在流式时（undo/resume 恢复当前回合），顺手刷新 markdown 渲染
-  if (!showStreaming.value) finalRendered.value = md.render(v)
+  display.value = stripArtifacts(stripOptionsBlock(v))
   await nextTick()
   pin()
 })
 
-watch(() => game.turnDone, async (v) => {
-  if (v) finalRendered.value = md.render(game.narrative)
+// 流式 → 完成 切换时 DOM 高度变化，同样按需跟随滚动
+watch(showStreaming, async () => {
   await nextTick()
   pin()
 })

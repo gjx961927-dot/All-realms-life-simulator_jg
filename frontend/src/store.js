@@ -1,5 +1,5 @@
 import { reactive } from 'vue'
-import { renderMd } from './md'
+import { renderMd, stripOptionsBlock } from './md'
 import { api } from './api'
 
 // 游戏会话状态（权威数据来自后端 delta 事件）
@@ -29,7 +29,7 @@ export function commitTurn({ narrative, options, notes, event, choice }) {
     notes: notes || [],
     event: event || '',
     choice: choice || null,
-    html: renderMd(narrative),
+    html: renderMd(stripOptionsBlock(narrative)),
   })
   game.narrative = ''
   game.notes = []
