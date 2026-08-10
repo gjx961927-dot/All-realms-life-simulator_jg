@@ -67,6 +67,31 @@ def _generic_summary(state: dict, world: dict) -> str:
 
 _REALM_NAMES = {1: "吐纳", 2: "交感", 3: "天人", 4: "化羽", 5: "地君", 6: "天君", 7: "无上"}
 
+# 太上浮黎：炼气→合道 七境
+_TAISHANG_REALMS = {1: "炼气", 2: "筑基", 3: "金丹", 4: "元婴", 5: "化神", 6: "炼虚", 7: "合道"}
+
+
+def _taishangfuli_summary(state: dict) -> str:
+    c = state["character"]
+    realm = int(c.get("realm", 1))
+    realm_name = _TAISHANG_REALMS.get(realm) or f"未知（{realm}）"
+    stats = state.get("stats", {})
+    aff = "，".join(f"{k}{v}" for k, v in sorted(
+        state["affection"].items(), key=lambda x: -x[1]) if v)
+    return (
+        f"姓名：{c['name']} | 性别：{c['gender']} | 年龄：{c['age']} | 身份：{c.get('identity', '?')}\n"
+        f"境界：{realm_name}（{realm}/7）| 灵根：{c.get('root') or '?'} | 修炼方向：{c.get('direction') or '?'}\n"
+        f"灵力：{stats.get('灵力', 0)} | 神识：{stats.get('神识', 0)} | 体魄：{stats.get('体魄', 0)}\n"
+        f"特质：{'、'.join(c.get('traits') or []) or '无'} | 出身：{c.get('origin') or '无'} | 秘密：{c.get('secret') or '无'}\n"
+        f"所在地：{state['location']['place']} | 时间：{state['location']['date']}（{state['location']['season']}）\n"
+        f"灵石：{state['resources'].get('灵石', 0)}\n"
+        f"势力声望：{state['faction']}\n"
+        f"好感度：{aff or '无'}\n"
+        f"道具：{state['inventory']}\n"
+        f"笔记：{state['notes']}\n"
+        f"游玩方向：{state['meta']['direction']} | 时间线绑定：{state['meta']['timeline_binding']}"
+    )
+
 
 def _wanwusheng_summary(state: dict) -> str:
     c = state["character"]
@@ -140,6 +165,8 @@ def state_summary(state: dict, world: dict | None = None) -> str:
         return _wanwusheng_summary(state)
     if s == "gebi":
         return _gebi_summary(state)
+    if s == "taishangfuli":
+        return _taishangfuli_summary(state)
     return _generic_summary(state, world)
 
 
