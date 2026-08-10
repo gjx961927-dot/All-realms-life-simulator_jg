@@ -9,6 +9,8 @@ const busy = ref(false)
 const msg = ref('')            // 错误提示
 const okMsg = ref('')          // 成功提示
 const copied = ref(false)
+const adminWechat = 'wxid_90xvl2v0cg4722'
+const wechatCopied = ref(false)
 
 function close() {
   if (busy.value) return
@@ -50,35 +52,48 @@ async function submit() {
   }
 }
 
-async function copyCode() {
-  const c = entitlement.subscriptionCode
-  if (!c) return
+async function copyText(text) {
   try {
     if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(c)
-      copied.value = true
-      setTimeout(() => (copied.value = false), 1500)
-      return
+      await navigator.clipboard.writeText(text)
+      return true
     }
     throw new Error('no-clipboard-api')
   } catch {
     // 降级：选中文本 + execCommand 复制（非 https / 权限受限等旧环境）
     try {
       const ta = document.createElement('textarea')
-      ta.value = c
+      ta.value = text
       ta.style.position = 'fixed'
       ta.style.opacity = '0'
       document.body.appendChild(ta)
       ta.select()
       const ok = document.execCommand('copy')
       document.body.removeChild(ta)
-      if (ok) {
-        copied.value = true
-        setTimeout(() => (copied.value = false), 1500)
-        return
-      }
-    } catch { /* 两种方式都失败则走下方明确提示 */ }
+      return ok
+    } catch {
+      return false
+    }
+  }
+}
+
+async function copyCode() {
+  const c = entitlement.subscriptionCode
+  if (!c) return
+  if (await copyText(c)) {
+    copied.value = true
+    setTimeout(() => (copied.value = false), 1500)
+  } else {
     msg.value = '自动复制失败，请长按激活码文字手动复制后保存'
+  }
+}
+
+async function copyWechat() {
+  if (await copyText(adminWechat)) {
+    wechatCopied.value = true
+    setTimeout(() => (wechatCopied.value = false), 1500)
+  } else {
+    msg.value = '复制失败，请长按微信号手动复制'
   }
 }
 
@@ -130,8 +145,14 @@ const trialLeft = () => Math.max(0, entitlement.trialLimit - entitlement.trialUs
         <img :src="wechatQr" alt="微信收款码" class="w-32 h-32 mx-auto rounded object-contain bg-white p-1 mb-2" />
         <p class="text-sm text-stone-200 font-medium mb-1">微信扫码支付 1 元</p>
         <p class="text-xs text-stone-400 leading-relaxed">
-          扫码支付时在<span class="text-amber-300 font-medium">备注</span>里写「订阅」，<br/>
-          收款方看到后会直接把激活码回复给你。<br/>
+          支付时在<span class="text-amber-300 font-medium">备注</span>里写「订阅」，<br/>
+          再添加收款微信
+          <code class="inline-block font-mono text-[11px] text-amber-200 select-all">{{ adminWechat }}</code>
+          <button @click="copyWechat"
+            class="inline-block align-middle ml-1 text-[10px] px-1.5 py-0.5 rounded border border-stone-600 text-stone-300 hover:bg-stone-700 transition">
+            {{ wechatCopied ? '已复制 ✓' : '复制' }}
+          </button><br/>
+          收款方确认后会把激活码直接发给你。<br/>
           一个码 = 30 天无限游玩，到期后再领新码即可续费。
         </p>
       </div>
