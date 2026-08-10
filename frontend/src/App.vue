@@ -1,12 +1,13 @@
 <script setup>
 import { ref, onMounted } from 'vue'
-import { ui, game, draft, setGameState } from './store'
+import { ui, game, draft, setGameState, clientId, refreshEntitlement, isGateError } from './store'
 import { postSse, api } from './api'
 import HomeView from './views/HomeView.vue'
 import GameView from './views/GameView.vue'
 import CreationWizard from './components/CreationWizard.vue'
 import CharacterCard from './components/CharacterCard.vue'
 import FreedomControl from './components/FreedomControl.vue'
+import ActivationPanel from './components/ActivationPanel.vue'
 
 const archive = ref(null)
 
@@ -33,6 +34,7 @@ async function onCardConfirm() {
       archive: archive.value,
       api_key: draft.apiKey?.trim() || null,
       freedom: draft.freedom,
+      client_id: clientId(),
     }, {
       onText: (t) => { game.narrative += t },
       onDelta: (d) => {
@@ -47,7 +49,8 @@ async function onCardConfirm() {
     })
   } catch (e) {
     ui.busy = false
-    alert(e.message)
+    if (isGateError(e)) { ui.activationMsg = e.message; ui.activationOpen = true }
+    else alert(e.message)
   }
 }
 
@@ -59,6 +62,7 @@ function onContinue() {
 onMounted(async () => {
   // 健康检查
   try { await api.health() } catch { /* 后端未启动时提示 */ }
+  refreshEntitlement() // 订阅/试玩状态
 })
 </script>
 
@@ -71,6 +75,9 @@ onMounted(async () => {
 
     <!-- 右上角常驻自由度按钮：游玩全程可调，开场的字数也受它控制 -->
     <FreedomControl v-if="ui.view !== 'home'" />
+
+    <!-- 订阅 / 激活弹窗（Home 与游戏内均可触发） -->
+    <ActivationPanel />
 
     <!-- 加载遮罩 -->
     <div v-if="ui.busy" class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center text-stone-200">

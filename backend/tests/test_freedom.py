@@ -66,6 +66,7 @@ def test_history_token_budget_truncates():
 
 def test_freedom_max_tokens_passed_through(monkeypatch, tmp_path):
     monkeypatch.setattr(sm, "SAVES_DIR", tmp_path)
+    monkeypatch.setattr(sm, "ACTIVATIONS_PATH", tmp_path / "activations.json")
     main._SESSIONS.clear()
     seen = {}
 

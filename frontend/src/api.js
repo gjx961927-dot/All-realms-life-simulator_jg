@@ -84,4 +84,8 @@ export const api = {
     fetch('/api/load', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ savepoint_id }) }).then(parseJson),
   del: (session_id) =>
     fetch('/api/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id }) }).then(parseJson),
+  activate: ({ code, client_id }) =>
+    fetch('/api/activate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, client_id }) }).then(parseJson),
+  entitlement: ({ client_id }) =>
+    fetch('/api/entitlement', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ client_id }) }).then(parseJson),
 }

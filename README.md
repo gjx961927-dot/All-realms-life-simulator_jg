@@ -16,6 +16,7 @@ AI 驱动的沉浸式文字 RPG 网页游戏。以《斗罗大陆》第一部为
 - **生成不跳页**：当前回合叙述在原位生成→完成，不做 DOM 重建；只有停在页面底部附近时才自动跟随滚动，向上翻阅历史绝不被打断
 - **自由度（叙述篇幅档位）**：右上角常驻小按钮，随时切换五个档位——精炼 200 字 / 简洁 500 字 / 标准 1000 字 / 详尽 1500 字 / 极尽 2000 字，点击按钮可查看功能说明；档位越高文字越长、生成越慢，选择随浏览器记住
 - **限长保速**：叙述/结算都有 token 上限，档位越高上限越高，单回合稳定在数秒内完成，不随剧情膨胀失控
+- **订阅门禁（1元/月）**：爱发电兑换码激活，一个码激活 30 天（可顺延续费）；未激活可免费试玩 5 回合；右上/首页随时可输入激活码
 
 ## 架构
 
@@ -39,24 +40,26 @@ AI 驱动的沉浸式文字 RPG 网页游戏。以《斗罗大陆》第一部为
 
 ```
 backend/
-  main.py                 FastAPI 路由（health/saves/new-game/act/resume/save/load/delete）+ SSE
+  main.py                 FastAPI 路由（health/saves/new-game/act/resume/save/load/delete/activate/entitlement）+ SSE + 订阅门禁
   game/
     state_schema.py       状态默认值、增量校验、魂环年限上限、好感角色
     game_engine.py        落账引擎（月份推进、好感衰减、增量钳制）
-    save_manager.py       JSON 存档 / 读档 / 存档点
+    save_manager.py       JSON 存档 / 读档 / 存档点 / 订阅登记表(activations.json)
     prompt_builder.py     规则书系统提示 + 两阶段消息组装
   prompts/
     system_prompt.txt     完整规则书 + 输出契约
-  tests/                  40 个单元测试（pytest，含"后悔"回退与自由度端到端用例）
+  data/
+    activation_codes.txt.example  激活码文件格式示例（真实码在 activation_codes.txt，不入库）
+  tests/                  53 个单元测试（pytest，含"后悔"、自由度、订阅门禁端到端用例）
   requirements.txt
   .env.example
 frontend/
   src/
-    api.js                fetch SSE 解析 + API 封装
-    store.js              响应式全局状态（game / ui）
-    App.vue               视图路由（home/create/review/game）
+    api.js                fetch SSE 解析 + API 封装（含 activate/entitlement）
+    store.js              响应式全局状态（game / ui / entitlement / clientId）
+    App.vue               视图路由（home/create/review/game）+ 订阅激活弹窗
     views/                HomeView · GameView
-    components/           创建向导 / 档案卡 / 叙述流 / 选项栏 / 状态栏 / 存档面板
+    components/           创建向导 / 档案卡 / 叙述流 / 选项栏 / 状态栏 / 存档面板 / 激活弹窗
   vite.config.js          开发代理 /api → 127.0.0.1:8000
   package.json
 ```
@@ -106,17 +109,21 @@ bun run dev        # 或 npm run dev → http://localhost:5173
 | `/api/save` | POST | 保存当前进度（存档点） |
 | `/api/load` | POST | 加载指定存档点 |
 | `/api/delete` | POST | 删除会话 |
+| `/api/activate` | POST | 用爱发电兑换码激活订阅（body: `code` + `client_id`） |
+| `/api/entitlement` | POST | 查询订阅/免费试玩状态（body: `client_id`） |
 
 SSE 事件：`event: text`（叙述片段）→ `event: delta`（`{state, options, notes, event, can_undo}`）→ `event: done`。`can_undo` 为 true 时前端显示"后悔"选项。
 
 `/api/new-game` 与 `/api/act` 的请求体均可携带 `freedom`（1-5），缺省 3（标准 1000 字）。档位决定叙述目标字数与 `max_tokens`，并在提示词中显式覆盖规则书的固定字数限制。
+
+这两个端点在未订阅且免费试玩用尽时返回 `403`（`detail` 含"免费试玩/订阅/激活"，前端据此自动弹出激活面板）。请求体可携带 `client_id`（浏览器 localStorage 的持久身份），订阅门禁按它判定激活状态；不携带则视为未激活。
 
 ## 测试
 
 ```bash
 cd backend
 pytest -q
-# 40 passed
+# 53 passed
 ```
 
 ## BYOK：玩家自带 API Key
@@ -129,6 +136,28 @@ pytest -q
 - 填错 Key 会得到明确中文提示（无效/额度不足），而不是不明不白的报错
 
 > 想强制每位玩家都用自己的 Key？部署时不配置 `DEEPSEEK_API_KEY` 环境变量即可 —— 没填 Key 的玩家会被引导填写。
+
+## 订阅收款（爱发电兑换码）
+
+想用这个项目收 1元/月 的订阅费？内置了一套**免登录、免数据库**的激活机制：
+
+1. **收款平台**：注册 [爱发电](https://afdian.com)，创建一个"1元/月"的赞助方案，拿到赞助链接放到游戏首页/说明里。
+2. **生成激活码**：按 `backend/data/activation_codes.txt.example` 的格式生成码（每行一个），把真实码放进 `backend/data/activation_codes.txt`。也可以直接用环境变量 `ACTIVATION_CODES=code1,code2`。**码源文件每次校验实时读取，改完不用重启。**
+3. **玩家流程**：未激活可免费试玩 5 回合 → 玩完被门禁提示 → 去爱发电付费拿到激活码 → 在首页或游戏内点"💳 订阅 / 激活码"输入 → 立即解锁 30 天无限游玩，到期后可再输新码**顺延**。
+4. **计费归属**：一个码激活一次后作废（单次有效）；同浏览器反复输码天数累加。
+
+行为均可调：
+
+| 环境变量 | 默认 | 说明 |
+|---|---|---|
+| `ACTIVATION_DAYS` | `30` | 一个激活码激活的天数 |
+| `FREE_TRIAL_TURNS` | `5` | 未激活可免费试玩的回合数（`0` = 纯付费） |
+| `ACTIVATION_CODES` | 空 | 内嵌激活码（逗号分隔），与文件源二选一或并用 |
+
+> **⚠️ 局限（务必了解）**
+> - 本机制按"浏览器 localStorage 身份"记账，**不绑定账号**：会折腾的玩家清一下浏览器数据就能再领 5 回合试玩。对 1元/月 的轻量收费这是可接受的取舍；要硬墙请接入账号系统 + 数据库。
+> - **部署在 Render 免费套餐时磁盘是临时的**：服务重启/重新部署后 `backend/data/`（含激活码已用记录、订阅到期日）会丢失——已订阅玩家会被打回未激活、用过的码也会重新可兑。要让订阅长期生效，请给服务挂**持久化磁盘**（Render 付费实例）或把 `activations.json` 换成数据库/Redis。免费存档的丢失风险见"部署到 Render"一节。
+> - 激活码本身是"信任码"：一旦玩家把码转给别人，别人也能用（码是单次有效，先到先得）。
 
 ## 部署到 Render（在线网站）
 
@@ -149,6 +178,9 @@ pytest -q
 | 变量 | 说明 |
 |---|---|
 | `DEEPSEEK_API_KEY` | DeepSeek API Key（必填） |
+| `ACTIVATION_DAYS` | 订阅激活天数（默认 30 = 1元/月） |
+| `FREE_TRIAL_TURNS` | 未激活免费试玩回合数（默认 5，`0` = 纯付费） |
+| `ACTIVATION_CODES` | 内嵌激活码（逗号分隔），或写入 `backend/data/activation_codes.txt` |
 
 > `.env` 已被 `.gitignore` 忽略，不会入库。真实 key 请勿提交。
 

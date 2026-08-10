@@ -8,6 +8,26 @@ from typing import Any
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 SAVES_DIR = BASE_DIR / "data" / "saves"
+# 订阅/免费试玩登记表：按 client_id（浏览器 localStorage）记录 paid_until 与 trial_used。
+# 独立于存档目录，但同一 data/ 下；测试用 monkeypatch 重定向此路径。
+ACTIVATIONS_PATH = BASE_DIR / "data" / "activations.json"
+
+
+def load_activations() -> dict:
+    """读取订阅登记表。文件不存在或损坏时返回空表（按未激活处理）。"""
+    if ACTIVATIONS_PATH.exists():
+        try:
+            return json.loads(ACTIVATIONS_PATH.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return {}
+    return {}
+
+
+def save_activations(acts: dict) -> None:
+    """写回订阅登记表。"""
+    ACTIVATIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    ACTIVATIONS_PATH.write_text(
+        json.dumps(acts, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def session_dir(session_id: str) -> Path:

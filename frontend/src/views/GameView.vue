@@ -1,5 +1,5 @@
 <script setup>
-import { game, ui, draft, commitTurn } from '../store'
+import { game, ui, draft, commitTurn, clientId, isGateError } from '../store'
 import { postSse, api } from '../api'
 import { renderMd } from '../md'
 import NarrativeStream from '../components/NarrativeStream.vue'
@@ -45,6 +45,7 @@ function submit(action) {
     session_id: game.sessionId, action,
     api_key: draft.apiKey?.trim() || null,
     freedom: draft.freedom,
+    client_id: clientId(),
   }, {
     onText: (t) => { game.narrative += t },
     onDelta: (d) => {
@@ -60,7 +61,8 @@ function submit(action) {
     game.streaming = false
     game.turnDone = true
     game.error = e.message
-    alert(e.message)
+    if (isGateError(e)) { ui.activationMsg = e.message; ui.activationOpen = true }
+    else alert(e.message)
   })
 }
 

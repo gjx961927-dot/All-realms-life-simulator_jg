@@ -4,9 +4,10 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import threading
 import uuid
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -51,6 +52,10 @@ FREEDOM_TIERS = {
 }
 DEFAULT_FREEDOM = 3
 
+# 订阅门禁（爱发电兑换码）：
+ACTIVATION_DAYS = int(os.getenv("ACTIVATION_DAYS", "30"))    # 一个兑换码激活的天数（默认 30 = 1元/月）
+FREE_TRIAL_TURNS = int(os.getenv("FREE_TRIAL_TURNS", "5"))   # 未激活可免费试玩的回合数（0 = 纯付费）
+
 
 def _freedom_tier(freedom) -> dict:
     """自由度 1-5 钳制到合法档位，非法输入回落默认档。"""
@@ -82,6 +87,83 @@ def _friendly_err(e: Exception) -> str:
         return "DeepSeek 额度不足或触发限流。若用的是别人的 Key，请换一个；或稍等片刻再试。"
     return f"DeepSeek 调用失败：{e}"
 
+
+# ── 订阅门禁（爱发电兑换码）────────────────────────────────
+def _codes_path() -> Path:
+    """激活码源文件：data/activation_codes.txt（每行一个，# 注释）。real codes 不入库。"""
+    return sm.ACTIVATIONS_PATH.parent / "activation_codes.txt"
+
+
+def _load_activation_codes() -> set[str]:
+    """合法激活码 = 环境变量 ACTIVATION_CODES（逗号分隔）+ 码源文件中的每行。"""
+    codes: set[str] = set()
+    for c in os.getenv("ACTIVATION_CODES", "").split(","):
+        c = c.strip()
+        if c:
+            codes.add(c)
+    p = _codes_path()
+    if p.exists():
+        for line in p.read_text(encoding="utf-8").splitlines():
+            c = line.strip()
+            if c and not c.startswith("#"):
+                codes.add(c)
+    return codes
+
+
+# 登记表读改写加锁：trial_used 与 used_codes 是读-改-写，锁防止并发请求互相覆盖 / 重复兑换同一码。
+# 不锁整个回合流——只锁登记表本身的写操作（毫秒级），不会串行化 LLM 生成。
+_GATE_LOCK = threading.Lock()
+# 登记表内部键：客户端 client_id 不得占用，防止攻击者以保留键作 client_id 覆盖已用码等内部状态
+_RESERVED_KEYS = frozenset({"_used_codes"})
+
+
+def _client_rec(acts: dict, cid: str) -> dict:
+    """取一个客户端的登记记录。内部键 / 非 dict 记录一律按空处理（防 500 与覆盖内部键）。"""
+    if cid in _RESERVED_KEYS:
+        return {}
+    rec = acts.get(cid, {})
+    return rec if isinstance(rec, dict) else {}
+
+
+def _paid_status(rec: dict) -> tuple[bool, str | None]:
+    """返回 (是否在激活期内, paid_until iso)。过期按未激活处理。"""
+    cur = rec.get("paid_until")
+    if cur:
+        try:
+            if datetime.fromisoformat(cur) >= datetime.now():
+                return True, cur
+        except ValueError:
+            pass
+    return False, None
+
+
+def _gate_for(client_id: str | None) -> None:
+    """订阅门禁：激活期内放行；否则免费试玩回合用尽则 403。client_id 来自浏览器 localStorage。"""
+    rec = _client_rec(sm.load_activations(), client_id or "")
+    if _paid_status(rec)[0]:
+        return
+    used = int(rec.get("trial_used", 0))
+    if used >= FREE_TRIAL_TURNS:
+        raise HTTPException(403, "免费试玩已结束。1元/月订阅即可无限游玩——在爱发电订阅页购买后领取激活码，在此输入即可继续。")
+
+
+def _bump_trial(client_id: str | None) -> None:
+    """未激活玩家每完成一个回合记一次免费试玩；激活期内不计数。回合失败时不会调用。"""
+    if FREE_TRIAL_TURNS <= 0:
+        return
+    cid = client_id or ""
+    if cid in _RESERVED_KEYS:
+        return  # 保留键不写登记表，避免覆盖内部状态
+    with _GATE_LOCK:
+        acts = sm.load_activations()
+        rec = _client_rec(acts, cid)
+        if _paid_status(rec)[0]:
+            return
+        rec["trial_used"] = int(rec.get("trial_used", 0)) + 1
+        acts[cid] = rec
+        sm.save_activations(acts)
+
+
 # 会话内存缓存：session_id -> {"state","history","archive","last_options","turns","undo_stack"}
 _SESSIONS: dict[str, dict] = {}
 
@@ -107,6 +189,7 @@ class NewGameRequest(BaseModel):
     session_id: str | None = None
     api_key: str | None = None  # BYOK：玩家自带 DeepSeek Key，缺省回落服务端 key
     freedom: int = DEFAULT_FREEDOM  # 自由度档位 1-5，控制每回合叙述字数
+    client_id: str | None = None  # 浏览器身份：订阅门禁按此判断激活状态
 
 
 class ActRequest(BaseModel):
@@ -114,10 +197,20 @@ class ActRequest(BaseModel):
     action: str
     api_key: str | None = None  # BYOK：同上
     freedom: int = DEFAULT_FREEDOM  # 同上
+    client_id: str | None = None  # 浏览器身份：订阅门禁按此判断激活状态
 
 
 class SessionRequest(BaseModel):
     session_id: str
+
+
+class ActivateRequest(BaseModel):
+    code: str          # 爱发电兑换码
+    client_id: str | None = None
+
+
+class EntitlementRequest(BaseModel):
+    client_id: str | None = None
 
 
 class LoadRequest(BaseModel):
@@ -186,7 +279,8 @@ def _load_session(session_id: str) -> dict:
 
 
 def _run_turn(session_id: str, player_action: str, opening: bool = False,
-              api_key: str | None = None, freedom: int = DEFAULT_FREEDOM):
+              api_key: str | None = None, freedom: int = DEFAULT_FREEDOM,
+              client_id: str | None = None):
     """生成叙述 + 结算，应用状态，返回 SSE 生成器。
 
     叙述改为边生成边下发（真流式）：旧实现把叙述+结算两次 LLM 调用都放在
@@ -258,6 +352,12 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False,
         # 每回合同步落盘 state.json/history.jsonl，冷启动恢复时才不会拿到旧状态、
         # 旧历史去配新回合记录（否则 /api/resume 显示的回合与后续生成的账本不一致）。
         sm.save_state(session_id, state, new_history)
+        # 订阅门禁：未激活玩家完成一个回合记一次免费试玩（激活期内自动跳过）。
+        # 试玩计次尽力而为：登记表写失败不应拖垮本回合，故吞掉异常。
+        try:
+            _bump_trial(client_id)
+        except Exception:
+            pass
 
         # 每 10 回合自动存档（带上回合记录）
         if state["meta"]["turn"] % 10 == 0:
@@ -287,6 +387,7 @@ def list_saves():
 
 @app.post("/api/new-game")
 def new_game(req: NewGameRequest):
+    _gate_for(req.client_id)  # 订阅门禁：未激活且试玩用尽 → 403
     session_id = req.session_id or uuid.uuid4().hex[:12]
     archive = req.archive
     archive["session_id"] = session_id
@@ -295,17 +396,71 @@ def new_game(req: NewGameRequest):
     sm.save_state(session_id, state, [])
     sm.save_turns(session_id, [], [])
     _SESSIONS[session_id] = _new_session(state, [], archive)
-    gen = _run_turn(session_id, "", opening=True, api_key=req.api_key, freedom=req.freedom)
+    gen = _run_turn(session_id, "", opening=True, api_key=req.api_key, freedom=req.freedom,
+                    client_id=req.client_id)
     return StreamingResponse(gen, media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.post("/api/act")
 def act(req: ActRequest):
+    _gate_for(req.client_id)  # 订阅门禁：未激活且试玩用尽 → 403
     _load_session(req.session_id)  # 触发 404 检查
-    gen = _run_turn(req.session_id, req.action, api_key=req.api_key, freedom=req.freedom)
+    gen = _run_turn(req.session_id, req.action, api_key=req.api_key, freedom=req.freedom,
+                    client_id=req.client_id)
     return StreamingResponse(gen, media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/activate")
+def activate(req: ActivateRequest):
+    """用爱发电兑换码激活：加 ACTIVATION_DAYS 天（续费顺延），码单次有效。"""
+    cid = (req.client_id or "").strip()
+    code = req.code.strip()
+    if not cid:
+        raise HTTPException(400, "缺少设备标识，请刷新页面后重试")
+    if cid in _RESERVED_KEYS:
+        raise HTTPException(400, "无效的设备标识")
+    if not code:
+        raise HTTPException(400, "请输入激活码")
+    with _GATE_LOCK:  # 锁住"校验→标记已用→落账"，防止两个并发请求重复兑换同一码
+        acts = sm.load_activations()
+        used = set(acts.get("_used_codes", []))
+        if code not in _load_activation_codes():
+            raise HTTPException(400, "激活码无效。请在爱发电订阅页购买 1元/月 订阅后领取激活码。")
+        if code in used:
+            raise HTTPException(400, "该激活码已被使用。请核对后重试，或联系站长补发。")
+        used.add(code)
+        acts["_used_codes"] = sorted(used)
+        # 顺延：仍在激活期内则叠加天数，否则从今天起算
+        base = datetime.now()
+        paid, cur = _paid_status(_client_rec(acts, cid))
+        if paid and cur:
+            try:
+                base = datetime.fromisoformat(cur)
+            except ValueError:
+                pass
+        paid_until = (base + timedelta(days=ACTIVATION_DAYS)).isoformat()
+        rec = _client_rec(acts, cid)
+        rec["paid_until"] = paid_until
+        rec.pop("trial_used", None)  # 已订阅不再计试玩
+        acts[cid] = rec
+        sm.save_activations(acts)
+    return {"paid": True, "paid_until": paid_until, "activation_days": ACTIVATION_DAYS}
+
+
+@app.post("/api/entitlement")
+def entitlement(req: EntitlementRequest):
+    """查询当前订阅/试玩状态（Home 页展示 + 激活弹窗用）。"""
+    rec = _client_rec(sm.load_activations(), req.client_id or "")
+    paid, cur = _paid_status(rec)
+    return {
+        "paid": paid,
+        "paid_until": cur,
+        "trial_used": int(rec.get("trial_used", 0)),
+        "trial_limit": FREE_TRIAL_TURNS,
+        "activation_days": ACTIVATION_DAYS,
+    }
 
 
 @app.post("/api/resume")

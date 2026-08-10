@@ -1,5 +1,6 @@
 import { reactive } from 'vue'
 import { renderMd } from './md'
+import { api } from './api'
 
 // 游戏会话状态（权威数据来自后端 delta 事件）
 export const game = reactive({
@@ -42,7 +43,51 @@ export const ui = reactive({
   showStatus: false,  // 状态栏展开
   showSave: false,    // 存档面板
   busy: false,
+  activationOpen: false,   // 订阅/激活弹窗
+  activationMsg: '',       // 触发弹窗的原因提示（门禁 403 时的说明）
 })
+
+// ── 订阅 / 免费试玩 ─────────────────────────────
+// 浏览器身份：localStorage 持久化，服务端按此判定订阅激活状态
+export function clientId() {
+  let id = localStorage.getItem('douluo_client_id')
+  if (!id) {
+    id = 'c' + Math.random().toString(36).slice(2, 12)
+    localStorage.setItem('douluo_client_id', id)
+  }
+  return id
+}
+
+export const entitlement = reactive({
+  paid: false,        // 是否在激活期内
+  paidUntil: '',      // 订阅到期日（iso）
+  trialUsed: 0,       // 已消耗免费试玩回合
+  trialLimit: 5,      // 免费试玩总回合（后端下发的实际值）
+  loading: false,
+})
+
+export async function refreshEntitlement() {
+  entitlement.loading = true
+  try {
+    const d = await api.entitlement({ client_id: clientId() })
+    entitlement.paid = !!d.paid
+    entitlement.paidUntil = d.paid_until || ''
+    entitlement.trialUsed = d.trial_used || 0
+    entitlement.trialLimit = d.trial_limit
+  } catch { /* 后端未启动等场景静默 */ } finally { entitlement.loading = false }
+}
+
+export function fmtDate(iso) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (isNaN(d)) return ''
+  return d.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' })
+}
+
+// 门禁 403 的提示是否来自订阅/试玩（是则前端应弹出激活面板而非普通 alert）
+export function isGateError(e) {
+  return /(激活|订阅|试玩)/.test(String((e && e.message) || ''))
+}
 
 // 创建向导草稿
 export const draft = reactive({

@@ -32,6 +32,7 @@ def _fake_settle(messages, api_key=None):
 @pytest.fixture()
 def client(monkeypatch, tmp_path):
     monkeypatch.setattr(sm, "SAVES_DIR", tmp_path)
+    monkeypatch.setattr(sm, "ACTIVATIONS_PATH", tmp_path / "activations.json")
     main._SESSIONS.clear()
     monkeypatch.setattr(main, "_stream_narrative", _fake_stream)
     monkeypatch.setattr(main, "_call_settle", _fake_settle)
