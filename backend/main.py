@@ -20,6 +20,7 @@ from openai import OpenAI
 from pydantic import BaseModel
 
 from game import activation_codes
+from game import exporter
 from game import save_manager as sm
 from game import worlds
 from game.game_engine import apply_delta
@@ -608,7 +609,10 @@ def save(req: SessionRequest):
 
 @app.post("/api/load")
 def load(req: LoadRequest):
-    data = sm.load_savepoint(req.savepoint_id)
+    try:
+        data = sm.load_savepoint(req.savepoint_id)
+    except ValueError:
+        raise HTTPException(400, "非法存档点 id")
     sid = req.savepoint_id.split("-")[0]
     # 存档点恢复回合记录；撤销栈无法回放，置空（后悔从当前回合重新开始积累）
     _SESSIONS[sid] = _new_session(data["state"], data["history"], {},
@@ -622,11 +626,25 @@ def load(req: LoadRequest):
 
 @app.post("/api/delete")
 def delete(req: SessionRequest):
-    d = sm.session_dir(req.session_id)
+    try:
+        d = sm.session_dir(req.session_id)
+    except ValueError:
+        raise HTTPException(400, "非法会话 id")
     if d.exists():
         shutil.rmtree(d)
     _SESSIONS.pop(req.session_id, None)
     return {"ok": True}
+
+
+@app.post("/api/export")
+def export(req: SessionRequest):
+    """导出剧情：把一段旅程的叙述历史整理成 Markdown 小说（可下载、可分享）。
+
+    纯本地读操作、无 AI 调用，不设订阅门禁——免费试玩期的玩家也能把玩过
+    的剧情导出留念。
+    """
+    sess = _load_session(req.session_id)
+    return exporter.build_novel_markdown(sess["state"], sess["turns"])
 
 
 # ── 世界系统：广场列表 / 上传小说建世界 / 删除自建世界 ────

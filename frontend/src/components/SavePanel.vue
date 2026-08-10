@@ -7,6 +7,7 @@ const emit = defineEmits(['resume'])
 const saves = ref([])
 const msg = ref('')
 const loading = ref(false)
+const exporting = ref(null)  // 正在导出的 session_id，防双击重复下载
 
 async function refresh() {
   try {
@@ -44,6 +45,29 @@ async function doDelete(sid) {
   } catch (e) { msg.value = e.message }
 }
 
+async function doExport(sid) {
+  if (exporting.value) return  // 已有导出进行中，忽略重复点击
+  exporting.value = sid
+  try {
+    const d = await api.export(sid)
+    if (!d.content || !d.turns) {
+      msg.value = '这段旅程还没有可导出的剧情'
+      return
+    }
+    const blob = new Blob([d.content], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = d.filename || 'story.md'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    // 延迟释放对象 URL：click 同步释放会让 Firefox 中断下载
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    msg.value = `已导出 ${d.title}（共 ${d.turns} 段剧情）`
+  } catch (e) { msg.value = e.message } finally { exporting.value = null }
+}
+
 onMounted(refresh)
 </script>
 
@@ -75,6 +99,7 @@ onMounted(refresh)
               </div>
               <div class="flex gap-1 shrink-0">
                 <button @click="doResume(s.session_id)" class="text-xs px-2 py-1 rounded bg-stone-700 text-stone-200 hover:bg-stone-600">继续</button>
+                <button @click="doExport(s.session_id)" :disabled="exporting !== null" title="把这段旅程的剧情导出成 Markdown 小说" class="text-xs px-2 py-1 rounded bg-stone-700 text-amber-300 hover:bg-stone-600 disabled:opacity-40">{{ exporting === s.session_id ? '导出中…' : '📖 导出' }}</button>
                 <button @click="doDelete(s.session_id)" class="text-xs px-2 py-1 rounded bg-red-900/60 text-red-200 hover:bg-red-800">删</button>
               </div>
             </div>

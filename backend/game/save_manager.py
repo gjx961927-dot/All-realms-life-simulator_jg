@@ -3,12 +3,24 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 SAVES_DIR = BASE_DIR / "data" / "saves"
+
+# 会话/存档点 id 只允许字母数字与 - _ .，防止 ../ 之类路径穿越。
+# 会话 id 由 uuid.hex[:12] 或测试短名（如 cwsm）生成；存档点 id = 会话 id + 时间戳。
+_SAFE_SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+_SAFE_SAVEPOINT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+
+
+def _assert_safe_id(value, pattern: re.Pattern, kind: str) -> None:
+    """id 不匹配安全白名单即拒绝——防用户提供的 id 拼进文件系统路径穿越。"""
+    if not isinstance(value, str) or not pattern.match(value):
+        raise ValueError(f"非法{kind}: {value!r}")
 # 订阅/免费试玩登记表：按 client_id（浏览器 localStorage）记录 paid_until 与 trial_used。
 # 独立于存档目录，但同一 data/ 下；测试用 monkeypatch 重定向此路径。
 ACTIVATIONS_PATH = BASE_DIR / "data" / "activations.json"
@@ -39,6 +51,7 @@ def save_activations(acts: dict) -> None:
 
 
 def session_dir(session_id: str) -> Path:
+    _assert_safe_id(session_id, _SAFE_SESSION_ID, "会话 id")
     d = SAVES_DIR / session_id
     d.mkdir(parents=True, exist_ok=True)
     return d
@@ -118,6 +131,7 @@ def list_sessions() -> list[dict]:
 
 
 def load_savepoint(savepoint_id: str) -> dict:
+    _assert_safe_id(savepoint_id, _SAFE_SAVEPOINT_ID, "存档点 id")
     if SAVES_DIR.exists():
         for d in SAVES_DIR.iterdir():
             p = d / "savepoints" / f"{savepoint_id}.json"

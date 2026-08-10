@@ -17,6 +17,7 @@ AI 驱动的沉浸式文字 RPG 网页平台，容纳众多模拟世界。内置
 - **存档 / 读档**：JSON 存档 + 每回合存档点，随时继续游戏
 - **回合记录不丢**：每回合叙述生成完自动存档为完整记录，滚动回放全程，新回合不再覆盖旧文字
 - **后悔（回合回退）**：每次选项生成后多一个"后悔"，点选即可退回上一回合——状态、选项、叙述全部还原，可连续后悔，最多 20 层
+- **导出剧情**：在存档/读档面板点「📖 导出」，把这段旅程一路生成的所有叙述正文整理成 Markdown 小说下载——通关或想留纪念时，就是自己在这个世界亲身经历的故事集（只含 AI 叙述正文，不含选项与数值）
 - **真流式叙述**：DeepSeek 边生成、边推给前端，约 2 秒出现第一个字，叙述在打字机渲染中实时生长
 - **生成不跳页**：当前回合叙述在原位生成→完成，不做 DOM 重建；只有停在页面底部附近时才自动跟随滚动，向上翻阅历史绝不被打断
 - **自由度（叙述篇幅档位）**：右上角常驻小按钮，随时切换五个档位——精炼 200 字 / 简洁 500 字 / 标准 1000 字 / 详尽 1500 字 / 极尽 2000 字，点击按钮可查看功能说明；档位越高文字越长、生成越慢，选择随浏览器记住
@@ -64,7 +65,7 @@ backend/
   prompts/
     system_prompt.txt     完整规则书 + 输出契约
   data/                   运行时数据（存档 / 订阅登记表不入库；激活码池 activation_codes.json 随部署提交）
-  tests/                  110 个单元测试（pytest，含"后悔"、自由度、订阅门禁、多世界/建世界用例）
+  tests/                  143 个单元测试（pytest，含"后悔"、自由度、订阅门禁、多世界/建世界、剧情导出用例）
   requirements.txt
   .env.example
 frontend/
@@ -123,6 +124,7 @@ bun run dev        # 或 npm run dev → http://localhost:5173
 | `/api/save` | POST | 保存当前进度（存档点） |
 | `/api/load` | POST | 加载指定存档点 |
 | `/api/delete` | POST | 删除会话 |
+| `/api/export` | POST | 导出剧情（body: `session_id`）：把该会话的叙述历史整理成 Markdown 小说文本（`{title, content, filename, turns, chars}`），前端下载 .md 文件 |
 | `/api/activate` | POST | 输入当天激活码激活订阅（body: `code` + `client_id`）；按服务器码池校验，非当天/无效码返回 400 |
 | `/api/entitlement` | POST | 查询订阅/免费试玩状态（body: `client_id`，可带 `code` 做无状态校验） |
 
@@ -137,7 +139,7 @@ SSE 事件：`event: text`（叙述片段）→ `event: delta`（`{state, option
 ```bash
 cd backend
 pytest -q
-# 110 passed
+# 143 passed
 ```
 
 ## BYOK：玩家自带 API Key

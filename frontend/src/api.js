@@ -142,6 +142,8 @@ export const api = {
     fetch('/api/load', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ savepoint_id }) }).then(parseJson),
   del: (session_id) =>
     fetch('/api/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id }) }).then(parseJson),
+  export: (session_id) =>
+    fetch('/api/export', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id }) }).then(parseJson),
   activate: ({ code, client_id }) => postJson('/api/activate', { code, client_id }),
   entitlement: ({ client_id, code }) => postJson('/api/entitlement', { client_id, code }),
   // 世界系统
