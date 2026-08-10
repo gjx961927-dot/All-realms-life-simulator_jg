@@ -698,8 +698,8 @@ async def build_world(file: UploadFile = File(...), api_key: str | None = Form(N
     if not api_key or not api_key.strip():
         raise HTTPException(400, "请先填写你自己的 DeepSeek API Key，建世界功能需要用它调用 DeepSeek。")
     _check_build_rate(cid or "anon")
-    # 分块读取并提前拦截超大文件，避免整块读进内存（上限 10MB）
-    _MAX_UPLOAD = 10 * 1024 * 1024
+    # 分块读取并提前拦截超大文件，避免整块读进内存（上限 30MB）
+    _MAX_UPLOAD = 30 * 1024 * 1024
     raw = b""
     while True:
         chunk = await file.read(1024 * 256)
@@ -707,7 +707,7 @@ async def build_world(file: UploadFile = File(...), api_key: str | None = Form(N
             break
         raw += chunk
         if len(raw) > _MAX_UPLOAD:
-            raise HTTPException(400, "文件超过 10MB，请截取部分章节后再上传")
+            raise HTTPException(400, "文件超过 30MB，请截取部分章节后再上传")
     try:
         validate_upload_size(raw)
         text = extract_text(file.filename or "", raw)

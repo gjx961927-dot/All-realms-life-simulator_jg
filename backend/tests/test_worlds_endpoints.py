@@ -154,12 +154,12 @@ def test_build_world_rejects_doc(client):
 
 
 def test_build_world_oversize_rejected(client):
-    big = b"a" * (10 * 1024 * 1024 + 1)
+    big = b"a" * (30 * 1024 * 1024 + 1)
     r = client.post("/api/worlds/build",
                     files={"file": ("big.txt", big, "text/plain")},
                     data={"api_key": "sk", "client_id": "big1"})
     assert r.status_code == 400
-    assert "10MB" in r.json()["detail"]
+    assert "30MB" in r.json()["detail"]
 
 
 def _fake_build_openai(monkeypatch, payload):

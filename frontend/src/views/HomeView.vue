@@ -128,7 +128,7 @@ onMounted(async () => {
         <div class="rounded-lg border border-dashed border-stone-600 bg-stone-900/40 p-5">
           <h3 class="font-medium text-stone-300 mb-2">📖 上传小说 → 创建专属世界</h3>
           <p class="text-xs text-stone-500 leading-relaxed mb-4">
-            上传小说的 <b>TXT</b> 或 <b>Word(.docx)</b> 文件（≤10MB），AI 会抽样精读并生成一套
+            上传小说的 <b>TXT</b> 或 <b>Word(.docx)</b> 文件（≤30MB），AI 会抽样精读并生成一套
             可游玩的世界框架（规则书 + 资源属性 + 创建选项）。<br/>
             建世界会调用 <b>你自己的 DeepSeek API Key</b> 计费（约几分钱），站点不代付；原文章节不会留存。
           </p>

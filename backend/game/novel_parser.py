@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import re
 
-_MAX_SIZE = 10 * 1024 * 1024  # 10MB
+_MAX_SIZE = 30 * 1024 * 1024  # 30MB
 
 
 def extract_text(filename: str, raw: bytes) -> str:
@@ -90,4 +90,4 @@ def sample_text(text: str, head: int = 15000, tail: int = 10000,
 
 def validate_upload_size(raw: bytes) -> None:
     if len(raw) > _MAX_SIZE:
-        raise ValueError("文件超过 10MB，请截取部分章节后再上传")
+        raise ValueError("文件超过 30MB，请截取部分章节后再上传")

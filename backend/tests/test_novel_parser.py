@@ -50,7 +50,7 @@ def test_reject_unknown_ext():
 
 def test_reject_big_file():
     with pytest.raises(ValueError):
-        validate_upload_size(b"x" * (10 * 1024 * 1024 + 1))
+        validate_upload_size(b"x" * (30 * 1024 * 1024 + 1))
 
 
 def test_clean_collapses_blank_lines():
