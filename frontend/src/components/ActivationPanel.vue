@@ -9,8 +9,6 @@ const busy = ref(false)
 const msg = ref('')            // 错误提示
 const okMsg = ref('')          // 成功提示
 const copied = ref(false)
-const adminWechat = 'wxid_90xvl2v0cg4722'
-const wechatCopied = ref(false)
 
 function close() {
   if (busy.value) return
@@ -88,14 +86,6 @@ async function copyCode() {
   }
 }
 
-async function copyWechat() {
-  if (await copyText(adminWechat)) {
-    wechatCopied.value = true
-    setTimeout(() => (wechatCopied.value = false), 1500)
-  } else {
-    msg.value = '复制失败，请长按微信号手动复制'
-  }
-}
 
 const trialLeft = () => Math.max(0, entitlement.trialLimit - entitlement.trialUsed)
 </script>
@@ -145,14 +135,8 @@ const trialLeft = () => Math.max(0, entitlement.trialLimit - entitlement.trialUs
         <img :src="wechatQr" alt="微信收款码" class="w-32 h-32 mx-auto rounded object-contain bg-white p-1 mb-2" />
         <p class="text-sm text-stone-200 font-medium mb-1">微信扫码支付 1 元</p>
         <p class="text-xs text-stone-400 leading-relaxed">
-          支付时在<span class="text-amber-300 font-medium">备注</span>里写「订阅」，<br/>
-          再添加收款微信
-          <code class="inline-block font-mono text-[11px] text-amber-200 select-all">{{ adminWechat }}</code>
-          <button @click="copyWechat"
-            class="inline-block align-middle ml-1 text-[10px] px-1.5 py-0.5 rounded border border-stone-600 text-stone-300 hover:bg-stone-700 transition">
-            {{ wechatCopied ? '已复制 ✓' : '复制' }}
-          </button><br/>
-          收款方确认后会把激活码直接发给你。<br/>
+          扫码支付 1 元后，在支付记录详情里点<span class="text-amber-300 font-medium">「联系收款方」</span>，<br/>
+          告诉对方要激活码即可——确认收款后会把码回复给你。<br/>
           一个码 = 30 天无限游玩，到期后再领新码即可续费。
         </p>
       </div>
