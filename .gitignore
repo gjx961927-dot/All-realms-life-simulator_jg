@@ -11,7 +11,9 @@ venv/
 
 # ── 游戏存档数据（不提交） ──────
 # 存档、订阅登记表都在 data/ 下，一律不进仓库。
+# 例外：激活码池 activation_codes.json 需随部署一起提交，保证线上有码可用。
 backend/data/*
+!backend/data/activation_codes.json
 
 # ── Node ────────────────────────
 node_modules/

@@ -42,7 +42,7 @@ async function submit() {
     setSubscriptionCode(d.code)
     ui.activationMsg = ''
     code.value = ''
-    okMsg.value = `激活成功！订阅至 ${fmtDate(d.paid_until)}。激活码已保存，换设备时重新输入即可。`
+    okMsg.value = `激活成功！订阅至 ${fmtDate(d.paid_until)}。`
   } catch (e) {
     msg.value = e.message
   } finally {
@@ -112,7 +112,7 @@ const trialLeft = () => Math.max(0, entitlement.trialLimit - entitlement.trialUs
       <!-- 本机激活码（多端共用）：已订阅即展示，可随时复制 -->
       <div v-if="entitlement.paid && entitlement.subscriptionCode"
         class="mb-4 rounded-md border border-amber-800/50 bg-amber-950/30 p-3">
-        <p class="text-[11px] text-amber-300/90 mb-1">你的激活码（换设备 / 换浏览器时重新输入它即可恢复，请保存）</p>
+        <p class="text-[11px] text-amber-300/90 mb-1">你的激活码（同一天内换设备 / 换浏览器，重新输入它即可恢复，请保存）</p>
         <div class="flex items-center gap-2">
           <code class="flex-1 break-all font-mono text-xs text-amber-100 leading-relaxed select-all">
             {{ entitlement.subscriptionCode }}
@@ -122,7 +122,7 @@ const trialLeft = () => Math.max(0, entitlement.trialLimit - entitlement.trialUs
             {{ copied ? '已复制 ✓' : '复制' }}
           </button>
         </div>
-        <p class="text-[11px] text-stone-500 mt-1">激活码不绑设备：任何设备输入同一码都到同一到期日。</p>
+        <p class="text-[11px] text-stone-500 mt-1">每个激活码对应一天，只能当天激活；激活后 30 天有效。</p>
       </div>
 
       <!-- 触发原因 -->
@@ -136,14 +136,14 @@ const trialLeft = () => Math.max(0, entitlement.trialLimit - entitlement.trialUs
         <p class="text-sm text-stone-200 font-medium mb-1">微信扫码支付 1 元</p>
         <p class="text-xs text-stone-400 leading-relaxed">
           扫码支付 1 元后，在支付记录详情里点<span class="text-amber-300 font-medium">「联系收款方」</span>，<br/>
-          告诉对方要激活码即可——确认收款后会把码回复给你。<br/>
-          一个码 = 30 天无限游玩，到期后再领新码即可续费。
+          告诉对方要激活码即可——确认收款后把<b>当天</b>的码回复给你。<br/>
+          当天的码当天激活，激活后 30 天无限游玩，到期后再领新码续费。
         </p>
       </div>
 
       <!-- 输码激活 -->
       <input v-model="code" @keyup.enter="submit" :disabled="busy"
-        placeholder="粘贴激活码，如 20260810-1234567890"
+        placeholder="粘贴今天的激活码，如 ZVU8-HKVW-H2CT"
         class="w-full mb-2 px-3 py-2 rounded-md bg-stone-800 border border-stone-600 text-stone-100 placeholder-stone-500 focus:border-amber-500 outline-none" />
       <button @click="submit" :disabled="busy"
         class="w-full py-2.5 rounded-lg bg-amber-600 text-stone-950 font-medium hover:bg-amber-500 disabled:opacity-50 transition">

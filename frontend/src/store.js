@@ -100,13 +100,13 @@ export const entitlement = reactive({
   paidUntil: '',          // 订阅到期日（iso）
   trialUsed: 0,           // 已消耗免费试玩回合
   trialLimit: 5,          // 免费试玩总回合（后端下发的实际值）
-  subscriptionCode: '',   // 无状态激活码（微信收款领到，内嵌到期日）
+  subscriptionCode: '',   // 激活码（当天领到的码，当天激活）
   loading: false,
 })
 
-// 激活码是"信任物"：内嵌到期日 + 防伪签名，任意设备输入同一码即同一到期日。
-// 前端把它存到本机 localStorage，随核心请求一起发送，后端无状态校验（不建库）。
-// 换设备 / 清浏览器缓存 = 在新设备重新输入同一个码即可恢复订阅。
+// 激活码存服务器码池：一个码对应一个日期，只有当天能激活；激活后 30 天有效。
+// 前端把它存到本机 localStorage，随核心请求一起发送；激活成功后后端登记到期日镜像。
+// 同一天内换设备 / 清浏览器缓存 = 重新输入同一个码即可恢复订阅。
 export function getSubscriptionCode() {
   return localStorage.getItem('douluo_sub_code') || ''
 }

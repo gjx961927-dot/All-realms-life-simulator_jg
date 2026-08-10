@@ -1,9 +1,8 @@
-""""订阅门禁（微信收款 · 无状态激活码）端到端测试。
+""""订阅门禁（微信收款 · 服务器端码池）端到端测试。
 
-激活码格式 YYYYMMDD-XXXXXXXXXX：生成日期 + e^(2.日期) 前 10 位数字（y=e^x）。
-无状态：不登记已用码、无订阅凭证，同一码任意设备可用。测试用 _code() 按 main 的算法
-现算合法码，再验证激活/续费/试玩/过期/限流/多端共享等行为。
-⚠️ e^x 无防伪：测试只验证"算法自洽 + 行为正确"，不代表防白嫖。
+码池：每个码对应一个日期，只有该日期当天能激活；激活后从该日期起 SUB_DAYS 天有效。
+测试用 fixture 在临时目录写一份码池（今天-5 ~ 今天+60，每日期一个确定性测试码），
+再验证当天激活 / 非当天拒绝 / 无效码 / 试玩门禁 / 镜像持久化等行为。
 
 TestClient + monkeypatch 把两次 LLM 调用替换为固定返回，不触网、不耗额度。
 """
@@ -18,6 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import main
+from game import activation_codes
 from game import save_manager as sm
 
 
@@ -34,26 +34,43 @@ def _fake_settle(messages, api_key=None):
     }
 
 
+# 测试码池范围：今天-5 ~ 今天+60，每日期一个确定性测试码
+_RANGE_LO, _RANGE_HI = -5, 60
+
+
+def _seed_code(days: int) -> str:
+    """为"今天 + days 天"生成确定性的测试码（仅测试用，与线上生成器无关）。"""
+    return f"TEST-{days:04d}-{abs(days * 7) % 10}{abs(days * 13) % 10}{abs(days * 31) % 10}"
+
+
+def _seed_codes() -> dict:
+    return {
+        (date.today() + timedelta(days=i)).isoformat(): _seed_code(i)
+        for i in range(_RANGE_LO, _RANGE_HI + 1)
+    }
+
+
+def _code(days: int) -> str:
+    """码池中"今天 + days 天"那个日期绑定的码。"""
+    return _seed_code(days)
+
+
+def _expiry_end(days: int) -> str:
+    """_code(days) 对应到期日 23:59:59 的 iso（对应日 + SUB_DAYS，与 _verify_code 一致）。"""
+    expiry = date.today() + timedelta(days=days) + timedelta(days=main.SUB_DAYS)
+    return (datetime.combine(expiry, datetime.min.time()) + timedelta(days=1) - timedelta(seconds=1)).isoformat()
+
+
 @pytest.fixture()
 def client(monkeypatch, tmp_path):
     monkeypatch.setattr(sm, "SAVES_DIR", tmp_path)
     monkeypatch.setattr(sm, "ACTIVATIONS_PATH", tmp_path / "activations.json")
+    monkeypatch.setattr(activation_codes, "CODES_PATH", tmp_path / "activation_codes.json")
+    activation_codes.save_codes(_seed_codes())
     main._SESSIONS.clear()
     monkeypatch.setattr(main, "_stream_narrative", _fake_stream)
     monkeypatch.setattr(main, "_call_settle", _fake_settle)
     return TestClient(main.app)
-
-
-def _code(days: int) -> str:
-    """生成一个生成日 = 今天 + days 天、有效 main.SUB_DAYS 天的合法激活码（e^x 算法）。"""
-    d = (date.today() + timedelta(days=days)).strftime("%Y%m%d")
-    return f"{d}-{main._code_digits(d)}"
-
-
-def _expiry_end(days: int) -> str:
-    """_code(days) 对应到期日 23:59:59 的 iso（生成日 + SUB_DAYS，与 _verify_code 一致）。"""
-    expiry = date.today() + timedelta(days=days) + timedelta(days=main.SUB_DAYS)
-    return (datetime.combine(expiry, datetime.min.time()) + timedelta(days=1) - timedelta(seconds=1)).isoformat()
 
 
 def _delta_of(resp_text):
@@ -86,27 +103,48 @@ def _act(c, sid, cid="dev", code=None):
     return _delta_of(resp.text)
 
 
-def test_code_helpers():
-    """e^x 算法/解析/校验自洽：确定性、连字符宽容、非法一律拒绝。"""
-    d = (date.today() + timedelta(days=30)).strftime("%Y%m%d")
-    digits = main._code_digits(d)
-    assert digits and len(digits) == 10 and digits.isdigit()
-    assert main._parse_code(f"{d}-{digits}") == (d, digits)
-    assert main._parse_code(f"{d}{digits}") == (d, digits)        # 去连字符
-    assert main._parse_code("garbage!!!") == ("", "")             # 非法 → 空对
-    assert main._parse_code(d) == ("", "")                        # 缺函数值 → 非法
-
-    ok, until = main._verify_code(f"{d}-{digits}")
-    assert ok is True and until == _expiry_end(30)
-    assert main._verify_code(f"{d}-{'0'*10}")[0] is False         # 函数值不符
-    assert main._verify_code(_code(-(main.SUB_DAYS + 1)))[0] is False  # 生成日早于 SUB_DAYS+1 天 → 过期
-    assert main._verify_code("20261301-" + "1" * 10)[0] is False  # 非法日期（13 月）
+# ── 码池校验单元 ─────────────────────────────────────
+def test_registry_roundtrip_and_verify_today(client):
+    """码池可查：今天的码 → 今天校验通过，到期 = 对应日 + SUB_DAYS 23:59:59。"""
+    c = _code(0)
+    assert activation_codes.find_date_by_code(c) == date.today().isoformat()
+    ok, until, err = main._verify_code(c)
+    assert ok is True
+    assert until == _expiry_end(0)
+    assert err is None
 
 
+def test_verify_is_case_and_dash_insensitive(client):
+    c = _code(0).lower()
+    messy = f"{c[:4]} -{c[4:8]} {c[8:]}\t"
+    ok, until, _ = main._verify_code(messy)
+    assert ok is True
+    assert until == _expiry_end(0)
+
+
+def test_verify_invalid_code(client):
+    ok, _, err = main._verify_code("XXXX-1234-AAAA")
+    assert ok is False
+    assert err and "无效" in err
+
+
+def test_verify_future_code_rejected_today(client):
+    ok, _, err = main._verify_code(_code(1))   # 明天的码今天不能激活
+    assert ok is False
+    assert err and "当天" in err
+
+
+def test_verify_past_code_rejected(client):
+    ok, _, err = main._verify_code(_code(-1))  # 昨天的码已过对应日
+    assert ok is False
+    assert err
+
+
+# ── 激活端点 ─────────────────────────────────────────
 def test_activate_sets_paid_until(client):
-    d = client.post("/api/activate", json={"code": _code(30), "client_id": "dev"}).json()
+    d = client.post("/api/activate", json={"code": _code(0), "client_id": "dev"}).json()
     assert d["paid"] is True
-    assert d["paid_until"] == _expiry_end(30)
+    assert d["paid_until"] == _expiry_end(0)
 
     ent = client.post("/api/entitlement", json={"client_id": "dev"}).json()
     assert ent["paid"] is True
@@ -116,31 +154,37 @@ def test_activate_sets_paid_until(client):
 
 def test_activate_normalizes_input(client):
     """小写 / 带连字符与空白的码也能识别（前端复制的格式可能五花八门）。"""
-    c = _code(30).lower()
+    c = _code(0).lower()
     messy = f"{c[:4]} -{c[4:8]} {c[8:]}\t"
     d = client.post("/api/activate", json={"code": messy, "client_id": "dev"}).json()
     assert d["paid"] is True
-    assert d["paid_until"] == _expiry_end(30)
+    assert d["paid_until"] == _expiry_end(0)
 
 
 def test_activate_requires_client_id(client):
-    r = client.post("/api/activate", json={"code": _code(30)})
+    r = client.post("/api/activate", json={"code": _code(0)})
     assert r.status_code == 400
     assert "设备标识" in r.json()["detail"]
 
 
 def test_activate_invalid_code_400(client):
-    r = client.post("/api/activate", json={"code": "20260909-0000000000", "client_id": "dev"})
+    r = client.post("/api/activate", json={"code": "XXXX-1234-AAAA", "client_id": "dev"})
     assert r.status_code == 400
     assert "无效" in r.json()["detail"]
 
 
-def test_activate_expired_code_400(client):
-    r = client.post("/api/activate", json={"code": _code(-(main.SUB_DAYS + 1)), "client_id": "dev"})
+def test_activate_future_code_rejected_400(client):
+    r = client.post("/api/activate", json={"code": _code(1), "client_id": "dev"})
     assert r.status_code == 400
-    assert "过期" in r.json()["detail"]
+    assert "当天" in r.json()["detail"]
 
 
+def test_activate_past_code_rejected_400(client):
+    r = client.post("/api/activate", json={"code": _code(-1), "client_id": "dev"})
+    assert r.status_code == 400
+
+
+# ── 试玩门禁 / 订阅行为 ─────────────────────────────
 def test_free_trial_counts_turns_and_gates(client, monkeypatch):
     monkeypatch.setattr(main, "FREE_TRIAL_TURNS", 2)
     _new_game(client)      # 试玩 1/2
@@ -149,8 +193,8 @@ def test_free_trial_counts_turns_and_gates(client, monkeypatch):
     assert r.status_code == 403
     assert "免费试玩" in r.json()["detail"]
 
-    # 激活后立即可继续
-    client.post("/api/activate", json={"code": _code(30), "client_id": "dev"})
+    # 激活今天的码后立即可继续
+    client.post("/api/activate", json={"code": _code(0), "client_id": "dev"})
     r2 = client.post("/api/act", json={"session_id": "e1", "action": "订阅后行动", "client_id": "dev"})
     assert r2.status_code == 200
     assert _delta_of(r2.text)["state"]["meta"]["turn"] == 3
@@ -164,8 +208,8 @@ def test_new_game_blocked_when_no_trial(client, monkeypatch):
     })
     assert r.status_code == 403
 
-    # 激活后放行
-    client.post("/api/activate", json={"code": _code(30), "client_id": "dev"})
+    # 激活今天的码后放行
+    client.post("/api/activate", json={"code": _code(0), "client_id": "dev"})
     r2 = client.post("/api/new-game", json={
         "archive": {"character": {"name": "X", "innate_soul_power": 5, "origin": "平民"}},
         "session_id": "z1", "client_id": "dev",
@@ -175,19 +219,19 @@ def test_new_game_blocked_when_no_trial(client, monkeypatch):
 
 def test_paid_user_exempt_from_trial(client, monkeypatch):
     monkeypatch.setattr(main, "FREE_TRIAL_TURNS", 1)
-    client.post("/api/activate", json={"code": _code(30), "client_id": "dev"})
+    client.post("/api/activate", json={"code": _code(0), "client_id": "dev"})
     _new_game(client)
     _act(client, "e1")   # 超过试玩上限仍放行（已激活）
     _act(client, "e1")
     assert client.post("/api/entitlement", json={"client_id": "dev"}).json()["paid"] is True
 
 
-def test_code_works_on_any_device(client, monkeypatch):
-    """无状态多端：码在哪台设备激活过都不重要，任意设备带着同一码直接可用。"""
+def test_code_works_on_any_device_same_day(client, monkeypatch):
+    """码对应日当天，任意设备带着同一码直接可用；不带码无试玩 → 403。"""
     monkeypatch.setattr(main, "FREE_TRIAL_TURNS", 0)
-    c = _code(30)
+    c = _code(0)
     client.post("/api/activate", json={"code": c, "client_id": "dev1"})
-    # dev2 从未激活，但请求带码 → 放行
+    # dev2 从未激活，但请求带码（今天的码）→ 放行
     _new_game(client, sid="d2", cid="dev2", code=c)
     # dev2 不带码、无试玩 → 403
     r = client.post("/api/new-game", json={
@@ -200,7 +244,7 @@ def test_code_works_on_any_device(client, monkeypatch):
 def test_code_passed_in_act_body_skips_gate(client, monkeypatch):
     """带码的 act 请求直接放行，且不消耗试玩次数。"""
     monkeypatch.setattr(main, "FREE_TRIAL_TURNS", 1)
-    c = _code(30)
+    c = _code(0)
     _new_game(client, sid="g1", cid="dev")   # 消耗 1 次试玩 → 已用尽
     r = client.post("/api/act", json={"session_id": "g1", "action": "带码行动", "client_id": "dev", "code": c})
     assert r.status_code == 200
@@ -211,34 +255,27 @@ def test_code_passed_in_act_body_skips_gate(client, monkeypatch):
 
 
 def test_entitlement_verifies_stored_code(client):
-    """查询接口带 code 时无状态校验；不带 code 时读登记表镜像（激活后已写盘）。"""
-    c = _code(30)
+    """查询接口带 code 时按码池校验；不带 code 时读登记表镜像（激活后已写盘）。"""
+    c = _code(0)
     d = client.post("/api/activate", json={"code": c, "client_id": "dev"}).json()
     ent = client.post("/api/entitlement", json={"client_id": "dev"}).json()
     assert ent["paid"] is True
     assert ent["paid_until"] == d["paid_until"]
-    # 未激活的设备带同一码查询 → 同样判定已订阅
+    # 同一天另一设备带同一码查询 → 同样判定已订阅
     ent2 = client.post("/api/entitlement", json={"client_id": "other", "code": c}).json()
     assert ent2["paid"] is True
 
 
-def test_renewal_with_new_code(client):
-    """续费 = 输入到期日更晚的新码：paid_until 更新到新码到期日。"""
-    d1 = client.post("/api/activate", json={"code": _code(10), "client_id": "dev"}).json()
-    assert d1["paid_until"] == _expiry_end(10)
-    d2 = client.post("/api/activate", json={"code": _code(30), "client_id": "dev"}).json()
-    assert d2["paid_until"] == _expiry_end(30)
-
-
-def test_shorter_code_does_not_downgrade(client):
-    """已订阅更长期限后误输更短的新码：保留更长的到期日，不降级。"""
-    d1 = client.post("/api/activate", json={"code": _code(30), "client_id": "dev"}).json()
-    d2 = client.post("/api/activate", json={"code": _code(5), "client_id": "dev"}).json()
-    assert d2["paid_until"] == d1["paid_until"]
+def test_activate_does_not_downgrade_existing_subscription(client):
+    """已订阅更长期限（镜像）后当天再激活今天的码 → 保留更长的到期日，不降级。"""
+    future = (datetime.now() + timedelta(days=40)).isoformat()
+    sm.ACTIVATIONS_PATH.write_text(json.dumps({"dev": {"paid_until": future}}), encoding="utf-8")
+    d = client.post("/api/activate", json={"code": _code(0), "client_id": "dev"}).json()
+    assert d["paid_until"] == future
 
 
 def test_legacy_paid_record_still_honored(client):
-    """旧版登记表（只有 paid_until）兼容：仍视为已订阅。"""
+    """登记表（只有 paid_until）兼容：仍视为已订阅。"""
     future = (datetime.now() + timedelta(days=20)).isoformat()
     sm.ACTIVATIONS_PATH.write_text(json.dumps({"dev1": {"paid_until": future}}), encoding="utf-8")
     ent = client.post("/api/entitlement", json={"client_id": "dev1"}).json()
@@ -260,7 +297,7 @@ def test_malformed_record_does_not_500(client):
 
 def test_activation_persists_across_restart(client):
     """激活成功把 paid_until 镜像写盘，服务重启（清内存）后本机仍视为已订阅。"""
-    client.post("/api/activate", json={"code": _code(30), "client_id": "dev"})
+    client.post("/api/activate", json={"code": _code(0), "client_id": "dev"})
     main._SESSIONS.clear()
     ent = client.post("/api/entitlement", json={"client_id": "dev"}).json()
     assert ent["paid"] is True

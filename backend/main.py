@@ -1,9 +1,7 @@
 """《万界人生模拟器》后端 — FastAPI 入口。"""
 from __future__ import annotations
 
-import hmac
 import json
-import math
 import os
 import shutil
 import threading
@@ -21,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from openai import OpenAI
 from pydantic import BaseModel
 
+from game import activation_codes
 from game import save_manager as sm
 from game import worlds
 from game.game_engine import apply_delta
@@ -58,16 +57,11 @@ FREEDOM_TIERS = {
 }
 DEFAULT_FREEDOM = 3
 
-# 订阅门禁（微信收款 · 无状态激活码）：
-# 码格式 YYYYMMDD-XXXXXXXXXX：前半为生成日期，后半 = e^(2.YYYYMMDD) 的前 10 位数字。
-# y = e^x，横坐标 x = 2.日期（2026-08-10 → 2.0260810，避免 e^2026 溢出），
-# 纵坐标前 10 位数字作为校验段；到期 = 生成日起 SUB_DAYS 天。
-# 完全无状态：不建库、不登记已用码，生成日与函数值都内嵌在码里；验证只在后端做。
-# 同一码可在任意设备使用（码即"信任物"，多端共享）——
-# 换设备 / 清浏览器缓存 = 在新设备重新输入同一个码即可恢复订阅。
-# ⚠️ 无防伪：e^x 是公开公式，任何人能自行算出有效码，仅适合信任型小圈子；
-#    要防白嫖请把 _code_digits 换回带 SECRET_KEY 的签名（见 git 历史）。
-SUB_DAYS = 30   # 一个激活码的有效天数（生成日起）
+# 订阅门禁（微信收款 · 服务器端码池）：
+# 码 = 站长用 generate_code.py 一次性生成的 365 个随机码，存在 data/activation_codes.json。
+# 一个码对应一个日期，仅该日期当天能激活；激活后从该日期起 SUB_DAYS 天有效。
+# 码随机不可伪造、无需人算；当天激活后写本机 paid_until 镜像，供后续不带码读取。
+SUB_DAYS = 30   # 一个激活码的有效天数（激活日/对应日起）
 FREE_TRIAL_TURNS = int(os.getenv("FREE_TRIAL_TURNS", "5"))   # 未激活可免费试玩的回合数（0 = 纯付费）
 
 
@@ -102,7 +96,7 @@ def _friendly_err(e: Exception) -> str:
     return f"DeepSeek 调用失败：{e}"
 
 
-# ── 订阅门禁（微信收款 · 无状态激活码）────────────────────
+# ── 订阅门禁（微信收款 · 服务器端码池）────────────────────
 # 登记表读改写加锁：trial_used 是读-改-写，锁防止并发请求互相覆盖。
 # 不锁整个回合流——只锁登记表本身的写操作（毫秒级），不会串行化 LLM 生成。
 _GATE_LOCK = threading.Lock()
@@ -120,54 +114,40 @@ def _client_rec(acts: dict, cid: str) -> dict:
     return rec if isinstance(rec, dict) else {}
 
 
-def _code_digits(date_part: str) -> str:
-    """纵坐标前 10 位数字 = e^(2.YYYYMMDD) 去掉小数点后的前 10 位。
+def _verify_code(code: str) -> tuple[bool, str | None, str | None]:
+    """校验码池中的激活码：返回 (是否可用, paid_until iso, 错误提示)。
 
-    横坐标 x = 2.日期（2026-08-10 → 2.0260810），避免 e^2026 溢出；
-    y = e^x 严格递增，日期不同 → 函数值不同 → 码不同（同一天相同）。
+    码池规则：一个码对应一个日期，仅该日期当天可激活；激活后从该日期起
+    _SUB_DAYS 天有效（到期日 23:59:59）。码不可伪造、无需人算。
     """
-    x = float(f"2.{date_part}")
-    return "".join(ch for ch in f"{math.exp(x):.15f}" if ch.isdigit())[:10]
-
-
-def _parse_code(code: str) -> tuple[str, str]:
-    """规范化为 (YYYYMMDD, 纵坐标前10位)。忽略空白/连字符；非 8+10 位视为非法。"""
-    s = "".join(ch for ch in (code or "") if ch.isdigit())
-    if len(s) != 18:
-        return "", ""
-    return s[:8], s[8:]
-
-
-def _verify_code(code: str) -> tuple[bool, str | None]:
-    """无状态校验激活码：返回 (是否有效且在有效期内, paid_until iso)。"""
-    date_part, digits = _parse_code(code)
-    if not date_part:
-        return False, None
+    d = activation_codes.find_date_by_code(code)
+    if d is None:
+        return False, None, "激活码无效。请核对后重试，或联系站长补发。"
     try:
-        gen_date = datetime.strptime(date_part, "%Y%m%d").date()
+        adate = datetime.strptime(d, "%Y-%m-%d").date()
     except ValueError:
-        return False, None
-    expiry = gen_date + timedelta(days=SUB_DAYS)   # 生成日起 _SUB_DAYS 天有效
-    if datetime.now().date() > expiry:             # 到期日当天仍有效，次日作废
-        return False, None
-    if not hmac.compare_digest(_code_digits(date_part), digits):
-        return False, None
-    paid_until = (datetime.combine(expiry, datetime.min.time())
-                  + timedelta(days=1) - timedelta(seconds=1))  # 到期日 23:59:59
-    return True, paid_until.isoformat()
+        return False, None, "激活码无效。请核对后重试，或联系站长补发。"
+    today = datetime.now().date()
+    if today < adate:
+        return False, None, f"该激活码要等到 {d} 当天才能激活，请当天再来输入。"
+    if today > adate:
+        return False, None, "该激活码是过期日的码，只能在它对应的当天激活。请领取今天的激活码。"
+    until = (datetime.combine(adate + timedelta(days=SUB_DAYS), datetime.min.time())
+             + timedelta(days=1) - timedelta(seconds=1))
+    return True, until.isoformat(), None
 
 
 def _paid_status(rec: dict, code: str | None = None) -> tuple[bool, str | None]:
     """返回 (是否在激活期内, paid_until iso)。过期按未激活处理。
 
     两种来源都算有效订阅：
-    1. 无状态激活码（推荐）：code 内嵌到期日 + 签名，服务端零登记，任何设备
-       持同一码即同一到期日——码是到期日的唯一权威；
-    2. 登记表 paid_until 镜像（兼容旧数据/本机回显）：activate 成功时写一份，
-       供不带码的设备读取，非权威。
+    1. 码池激活（主）：code 在服务器码池中、且对应当天 → 激活成功，到期 =
+       对应日 + 30 天。码随机存服务器，不可伪造；
+    2. 登记表 paid_until 镜像：activate 成功时写一份，供之后（含码的对应日已过）
+       不带码的请求读取——本机 30 天一直有效。
     """
     if code:
-        ok, until = _verify_code(code)
+        ok, until, _ = _verify_code(code)
         if ok:
             return True, until
     cur = rec.get("paid_until")
@@ -262,7 +242,7 @@ class NewGameRequest(BaseModel):
     api_key: str | None = None  # BYOK：玩家自带 DeepSeek Key，缺省回落服务端 key
     freedom: int = DEFAULT_FREEDOM  # 自由度档位 1-5，控制每回合叙述字数
     client_id: str | None = None  # 浏览器身份：订阅门禁按此判断激活状态
-    code: str | None = None  # 无状态激活码（微信收款领到，本机 localStorage 携带）
+    code: str | None = None  # 当天的激活码（微信收款领到，本机 localStorage 携带）
 
 
 class WorldDeleteRequest(BaseModel):
@@ -276,7 +256,7 @@ class ActRequest(BaseModel):
     api_key: str | None = None  # BYOK：同上
     freedom: int = DEFAULT_FREEDOM  # 同上
     client_id: str | None = None  # 浏览器身份：订阅门禁按此判断激活状态
-    code: str | None = None  # 无状态激活码（同 new-game）
+    code: str | None = None  # 当天的激活码（同 new-game）
 
 
 class SessionRequest(BaseModel):
@@ -284,13 +264,13 @@ class SessionRequest(BaseModel):
 
 
 class ActivateRequest(BaseModel):
-    code: str          # 无状态激活码（YYYYMMDD-XXXX）
+    code: str          # 当天的激活码（XXXX-XXXX-XXXX）
     client_id: str | None = None
 
 
 class EntitlementRequest(BaseModel):
     client_id: str | None = None
-    code: str | None = None  # 本机保存的激活码，供无状态校验
+    code: str | None = None  # 本机保存的激活码，供码池校验
 
 
 class LoadRequest(BaseModel):
@@ -525,11 +505,10 @@ def act(req: ActRequest):
 
 @app.post("/api/activate")
 def activate(req: ActivateRequest):
-    """输入无状态激活码 → 校验到期日 + 签名 → 通过即解锁。
+    """输入码池激活码 → 查服务器登记日期 → 当天有效即解锁。
 
-    与旧版（爱发电兑换码 + 订阅凭证）不同：不登记已用码、不生成凭证。码即凭证，
-    内嵌到期日，任何设备输入同一个码都得到同一到期日；到期后再输新码即顺延续费。
-    不限次尝试：码由公开公式算出（无防伪），限流防不住穷举，反而误伤正常玩家。
+    规则：一个码对应一个日期，只有该日期当天能激活；激活后从该日期起
+    _SUB_DAYS 天有效。不限次尝试：码随机、存服务器，无需限流防穷举。
     """
     cid = _norm_cid(req.client_id)
     code = (req.code or "").strip()
@@ -537,18 +516,10 @@ def activate(req: ActivateRequest):
         raise HTTPException(400, "缺少设备标识，请刷新页面后重试")
     if not code:
         raise HTTPException(400, "请输入激活码")
-    ok, until = _verify_code(code)
+    ok, until, detail = _verify_code(code)
     if not ok:
-        date_part, _ = _parse_code(code)
-        if date_part:
-            try:
-                gen = datetime.strptime(date_part, "%Y%m%d").date()
-                if gen + timedelta(days=SUB_DAYS) < datetime.now().date():
-                    raise HTTPException(400, "激活码已过期。请重新微信扫码支付后，联系站长领取新激活码。")
-            except ValueError:
-                pass
-        raise HTTPException(400, "激活码无效。请核对后重试，或联系站长补发。")
-    # 顺延：本机已订阅且原到期日更晚 → 保留更晚者（防误输更短的码把订阅降级）
+        raise HTTPException(400, detail or "激活码无效。请核对后重试，或联系站长补发。")
+    # 顺延：本机已订阅且原到期日更晚 → 保留更晚者（防重复激活把订阅降到同一起点）
     with _GATE_LOCK:
         acts = sm.load_activations()
         rec = _client_rec(acts, cid)
@@ -559,7 +530,7 @@ def activate(req: ActivateRequest):
                     until = cur
             except (ValueError, TypeError):
                 pass
-        rec["paid_until"] = until  # 本机镜像，供不带码的设备读取；到期日权威仍是码本身
+        rec["paid_until"] = until  # 本机镜像：当天之后不带码也能继续读到期日
         rec.pop("trial_used", None)  # 已订阅不再计试玩
         acts[cid] = rec
         sm.save_activations(acts)
@@ -570,8 +541,8 @@ def activate(req: ActivateRequest):
 def entitlement(req: EntitlementRequest):
     """查询当前订阅/试玩状态（Home 页展示 + 激活弹窗用）。
 
-    前端带上本机保存的激活码（body.code）来做无状态校验：码有效 → 订阅至
-    码内嵌的到期日。不带码时读登记表 paid_until 镜像（兼容旧数据）。
+    前端带上本机保存的激活码（body.code）来做码池校验：码对应当天 → 订阅至
+    对应日 + 30 天。不带码时读登记表 paid_until 镜像。
     """
     acts = sm.load_activations()
     rec = _client_rec(acts, _norm_cid(req.client_id))
