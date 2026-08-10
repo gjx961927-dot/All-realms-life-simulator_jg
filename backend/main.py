@@ -1,9 +1,9 @@
 """《万界人生模拟器》后端 — FastAPI 入口。"""
 from __future__ import annotations
 
-import hashlib
 import hmac
 import json
+import math
 import os
 import shutil
 import threading
@@ -59,12 +59,15 @@ FREEDOM_TIERS = {
 DEFAULT_FREEDOM = 3
 
 # 订阅门禁（微信收款 · 无状态激活码）：
-# 码格式 YYYYMMDD-XXXX：前半为到期日期（到期即作废，天然支持按到期日续费），
-# 后半为防伪签名 = SHA256(到期日期 + SECRET_KEY) 的前 4 位大写。
-# 完全无状态：不建库、不登记已用码，到期日与签名都内嵌在码里；验证只在后端做，
-# SECRET_KEY 永不发给前端。同一码可在任意设备使用（码即"信任物"，多端共享）——
+# 码格式 YYYYMMDD-XXXXXXXXXX：前半为生成日期，后半 = e^(2.YYYYMMDD) 的前 10 位数字。
+# y = e^x，横坐标 x = 2.日期（2026-08-10 → 2.0260810，避免 e^2026 溢出），
+# 纵坐标前 10 位数字作为校验段；到期 = 生成日起 SUB_DAYS 天。
+# 完全无状态：不建库、不登记已用码，生成日与函数值都内嵌在码里；验证只在后端做。
+# 同一码可在任意设备使用（码即"信任物"，多端共享）——
 # 换设备 / 清浏览器缓存 = 在新设备重新输入同一个码即可恢复订阅。
-SECRET_KEY = os.getenv("SECRET_KEY", "MySuperSecretSimulatorKey_123")  # 生产务必在 .env 覆盖为强随机串
+# ⚠️ 无防伪：e^x 是公开公式，任何人能自行算出有效码，仅适合信任型小圈子；
+#    要防白嫖请把 _code_digits 换回带 SECRET_KEY 的签名（见 git 历史）。
+SUB_DAYS = 30   # 一个激活码的有效天数（生成日起）
 FREE_TRIAL_TURNS = int(os.getenv("FREE_TRIAL_TURNS", "5"))   # 未激活可免费试玩的回合数（0 = 纯付费）
 
 # 激活接口限流：单 IP 每窗口最多 _ACTIVATE_LIMIT 次尝试，防暴力穷举签名
@@ -123,34 +126,37 @@ def _client_rec(acts: dict, cid: str) -> dict:
     return rec if isinstance(rec, dict) else {}
 
 
-def _code_signature(date_part: str, nonce: str) -> str:
-    """防伪签名 = SHA256(到期日期 + 随机号 + SECRET_KEY) 前 4 位大写（十六进制）。
+def _code_digits(date_part: str) -> str:
+    """纵坐标前 10 位数字 = e^(2.YYYYMMDD) 去掉小数点后的前 10 位。
 
-    随机号参与签名 → 同一到期日也能生成无数个不同的码（每码唯一）。
+    横坐标 x = 2.日期（2026-08-10 → 2.0260810），避免 e^2026 溢出；
+    y = e^x 严格递增，日期不同 → 函数值不同 → 码不同（同一天相同）。
     """
-    return hashlib.sha256(f"{date_part}{nonce}{SECRET_KEY}".encode()).hexdigest()[:4].upper()
+    x = float(f"2.{date_part}")
+    return "".join(ch for ch in f"{math.exp(x):.15f}" if ch.isdigit())[:10]
 
 
-def _parse_code(code: str) -> tuple[str, str, str]:
-    """规范化为 (YYYYMMDD, 随机号, 签名)。忽略空白/连字符/大小写；非 8+4+4 位视为非法。"""
-    s = "".join(ch for ch in (code or "").upper() if ch in "0123456789ABCDEF")
-    if len(s) != 16:
-        return "", "", ""
-    return s[:8], s[8:12], s[12:]
+def _parse_code(code: str) -> tuple[str, str]:
+    """规范化为 (YYYYMMDD, 纵坐标前10位)。忽略空白/连字符；非 8+10 位视为非法。"""
+    s = "".join(ch for ch in (code or "") if ch.isdigit())
+    if len(s) != 18:
+        return "", ""
+    return s[:8], s[8:]
 
 
 def _verify_code(code: str) -> tuple[bool, str | None]:
     """无状态校验激活码：返回 (是否有效且在有效期内, paid_until iso)。"""
-    date_part, nonce, sig = _parse_code(code)
+    date_part, digits = _parse_code(code)
     if not date_part:
         return False, None
     try:
-        expiry = datetime.strptime(date_part, "%Y%m%d").date()
+        gen_date = datetime.strptime(date_part, "%Y%m%d").date()
     except ValueError:
         return False, None
-    if expiry < datetime.now().date():   # 到期日当天仍有效，次日作废
+    expiry = gen_date + timedelta(days=SUB_DAYS)   # 生成日起 _SUB_DAYS 天有效
+    if datetime.now().date() > expiry:             # 到期日当天仍有效，次日作废
         return False, None
-    if not hmac.compare_digest(_code_signature(date_part, nonce), sig):
+    if not hmac.compare_digest(_code_digits(date_part), digits):
         return False, None
     paid_until = (datetime.combine(expiry, datetime.min.time())
                   + timedelta(days=1) - timedelta(seconds=1))  # 到期日 23:59:59
@@ -552,10 +558,11 @@ def activate(req: ActivateRequest, request: Request):
         raise HTTPException(400, "请输入激活码")
     ok, until = _verify_code(code)
     if not ok:
-        date_part, _, _ = _parse_code(code)
+        date_part, _ = _parse_code(code)
         if date_part:
             try:
-                if datetime.strptime(date_part, "%Y%m%d").date() < datetime.now().date():
+                gen = datetime.strptime(date_part, "%Y%m%d").date()
+                if gen + timedelta(days=SUB_DAYS) < datetime.now().date():
                     raise HTTPException(400, "激活码已过期。请重新微信扫码支付后，联系站长领取新激活码。")
             except ValueError:
                 pass

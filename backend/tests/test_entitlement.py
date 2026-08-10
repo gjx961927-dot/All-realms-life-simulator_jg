@@ -1,8 +1,9 @@
 """"订阅门禁（微信收款 · 无状态激活码）端到端测试。
 
-激活码格式 YYYYMMDD-XXXX：前半到期日期、后半防伪签名（SHA256(日期+SECRET_KEY) 前 4 位大写）。
+激活码格式 YYYYMMDD-XXXXXXXXXX：生成日期 + e^(2.日期) 前 10 位数字（y=e^x）。
 无状态：不登记已用码、无订阅凭证，同一码任意设备可用。测试用 _code() 按 main 的算法
 现算合法码，再验证激活/续费/试玩/过期/限流/多端共享等行为。
+⚠️ e^x 无防伪：测试只验证"算法自洽 + 行为正确"，不代表防白嫖。
 
 TestClient + monkeypatch 把两次 LLM 调用替换为固定返回，不触网、不耗额度。
 """
@@ -37,7 +38,6 @@ def _fake_settle(messages, api_key=None):
 def client(monkeypatch, tmp_path):
     monkeypatch.setattr(sm, "SAVES_DIR", tmp_path)
     monkeypatch.setattr(sm, "ACTIVATIONS_PATH", tmp_path / "activations.json")
-    monkeypatch.setattr(main, "SECRET_KEY", "test-secret-key")  # 固定密钥，测试可复现
     main._SESSIONS.clear()
     main._activate_history.clear()  # 限流按 IP 记，隔离到每个用例
     monkeypatch.setattr(main, "_stream_narrative", _fake_stream)
@@ -46,16 +46,15 @@ def client(monkeypatch, tmp_path):
 
 
 def _code(days: int) -> str:
-    """生成一个到期日 = 今天 + days 天的合法唯一激活码（随机号 + main 里的签名算法）。"""
+    """生成一个生成日 = 今天 + days 天、有效 main.SUB_DAYS 天的合法激活码（e^x 算法）。"""
     d = (date.today() + timedelta(days=days)).strftime("%Y%m%d")
-    nonce = "A1B2"  # 固定随机号，测试可复现
-    return f"{d}-{nonce}-{main._code_signature(d, nonce)}"
+    return f"{d}-{main._code_digits(d)}"
 
 
 def _expiry_end(days: int) -> str:
-    """_code(days) 对应到期日 23:59:59 的 iso（与后端 _verify_code 的算法一致）。"""
-    d = date.today() + timedelta(days=days)
-    return (datetime.combine(d, datetime.min.time()) + timedelta(days=1) - timedelta(seconds=1)).isoformat()
+    """_code(days) 对应到期日 23:59:59 的 iso（生成日 + SUB_DAYS，与 _verify_code 一致）。"""
+    expiry = date.today() + timedelta(days=days) + timedelta(days=main.SUB_DAYS)
+    return (datetime.combine(expiry, datetime.min.time()) + timedelta(days=1) - timedelta(seconds=1)).isoformat()
 
 
 def _delta_of(resp_text):
@@ -89,21 +88,20 @@ def _act(c, sid, cid="dev", code=None):
 
 
 def test_code_helpers():
-    """签名/解析/校验算法自洽：确定性、大小写与连字符宽容、非法一律拒绝。"""
+    """e^x 算法/解析/校验自洽：确定性、连字符宽容、非法一律拒绝。"""
     d = (date.today() + timedelta(days=30)).strftime("%Y%m%d")
-    nonce = "A1B2"
-    sig = main._code_signature(d, nonce)
-    assert sig and len(sig) == 4 and sig.isalnum()
-    assert main._parse_code(f"{d}-{nonce}-{sig}") == (d, nonce, sig)
-    assert main._parse_code(f"{d}{nonce.lower()}{sig.lower()}") == (d, nonce, sig)  # 小写 + 去连字符
-    assert main._parse_code("garbage!!!") == ("", "", "")         # 非法 → 空三元组
-    assert main._parse_code(f"{d}-{nonce}") == ("", "", "")        # 缺签名 → 非法
+    digits = main._code_digits(d)
+    assert digits and len(digits) == 10 and digits.isdigit()
+    assert main._parse_code(f"{d}-{digits}") == (d, digits)
+    assert main._parse_code(f"{d}{digits}") == (d, digits)        # 去连字符
+    assert main._parse_code("garbage!!!") == ("", "")             # 非法 → 空对
+    assert main._parse_code(d) == ("", "")                        # 缺函数值 → 非法
 
-    ok, until = main._verify_code(f"{d}-{nonce}-{sig}")
+    ok, until = main._verify_code(f"{d}-{digits}")
     assert ok is True and until == _expiry_end(30)
-    assert main._verify_code(f"{d}-{nonce}-0000")[0] is False     # 签名不符
-    assert main._verify_code(_code(-1))[0] is False               # 过期
-    assert main._verify_code("20261301-A1B2-AAAA")[0] is False    # 非法日期（13 月）
+    assert main._verify_code(f"{d}-{'0'*10}")[0] is False         # 函数值不符
+    assert main._verify_code(_code(-(main.SUB_DAYS + 1)))[0] is False  # 生成日早于 SUB_DAYS+1 天 → 过期
+    assert main._verify_code("20261301-" + "1" * 10)[0] is False  # 非法日期（13 月）
 
 
 def test_activate_sets_paid_until(client):
@@ -133,13 +131,13 @@ def test_activate_requires_client_id(client):
 
 
 def test_activate_invalid_code_400(client):
-    r = client.post("/api/activate", json={"code": "20260909-A1B2-0000", "client_id": "dev"})
+    r = client.post("/api/activate", json={"code": "20260909-0000000000", "client_id": "dev"})
     assert r.status_code == 400
     assert "无效" in r.json()["detail"]
 
 
 def test_activate_expired_code_400(client):
-    r = client.post("/api/activate", json={"code": _code(-1), "client_id": "dev"})
+    r = client.post("/api/activate", json={"code": _code(-(main.SUB_DAYS + 1)), "client_id": "dev"})
     assert r.status_code == 400
     assert "过期" in r.json()["detail"]
 
