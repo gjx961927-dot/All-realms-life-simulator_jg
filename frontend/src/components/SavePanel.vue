@@ -1,12 +1,22 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { api } from '../api'
-import { ui, game, setGameState } from '../store'
+import { ui, game, setGameState, draft, setFreedom } from '../store'
 
 const emit = defineEmits(['resume'])
 const saves = ref([])
 const msg = ref('')
 const loading = ref(false)
+
+// 输出字数档位 1-5：控制每次选择后生成的剧情文字多少
+const TIERS = [
+  { value: 1, label: '精炼', chars: 200, note: '短小精悍，快节奏推进' },
+  { value: 2, label: '简洁', chars: 500, note: '适度展开，节奏较快' },
+  { value: 3, label: '标准', chars: 1000, note: '剧情适中 · 默认' },
+  { value: 4, label: '详尽', chars: 1500, note: '细节丰富，沉浸感强' },
+  { value: 5, label: '极尽', chars: 2000, note: '事无巨细，最长生成' },
+]
+const current = computed(() => TIERS.find(t => t.value === draft.freedom) || TIERS[2])
 
 async function refresh() {
   try {
@@ -54,6 +64,25 @@ onMounted(refresh)
         <div class="flex justify-between items-center mb-4">
           <h3 class="text-amber-200 font-semibold">存档 / 读档</h3>
           <button @click="ui.showSave = false" class="text-stone-400 hover:text-stone-200">✕</button>
+        </div>
+
+        <!-- 输出字数 / 自由度：游玩全程可调，随每次生成请求下发 -->
+        <div class="mb-4 border-b border-stone-800 pb-4">
+          <div class="flex items-center justify-between mb-1">
+            <h4 class="text-amber-200 text-sm font-medium">📜 输出字数</h4>
+            <span class="text-xs text-stone-500">当前 · {{ current().chars }}字</span>
+          </div>
+          <p class="text-[11px] text-stone-500 mb-2">档位越高每次生成的剧情越长、细节越丰富（可在存档面板随时调）</p>
+          <div class="flex gap-1.5">
+            <button v-for="t in TIERS" :key="t.value" @click="setFreedom(t.value)"
+              :title="t.note"
+              class="flex-1 px-1 py-1.5 rounded-lg text-center transition"
+              :class="draft.freedom === t.value
+                ? 'bg-amber-600 text-stone-950 font-semibold'
+                : 'bg-stone-800 text-stone-300 hover:bg-stone-700'">
+              {{ t.label }}<span class="block opacity-70 text-[10px]">{{ t.chars }}字</span>
+            </button>
+          </div>
         </div>
 
         <div class="flex gap-2 mb-4">
