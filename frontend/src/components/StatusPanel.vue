@@ -34,14 +34,14 @@ const genericCharacter = computed(() => {
 <template>
   <!-- 折叠按钮 -->
   <button @click="ui.showStatus = !ui.showStatus"
-    class="fixed top-4 right-4 z-30 px-3 py-1.5 rounded-full bg-stone-800/90 border border-stone-700 text-sm text-stone-300 hover:bg-stone-700">
+    class="fixed top-14 right-4 z-30 px-3 py-1.5 rounded-full bg-stone-800/90 border border-stone-700 text-sm text-stone-300 hover:bg-stone-700">
     {{ ui.showStatus ? '收起 ✕' : '☰ 状态' }}
   </button>
 
   <!-- 状态栏抽屉 -->
   <transition name="slide">
     <aside v-if="ui.showStatus && st"
-      class="fixed top-14 right-4 z-20 w-80 max-h-[80vh] overflow-y-auto rounded-lg border border-stone-700 bg-stone-900/95 p-4 shadow-2xl">
+      class="fixed top-24 right-4 z-20 w-80 max-h-[80vh] overflow-y-auto rounded-lg border border-stone-700 bg-stone-900/95 p-4 shadow-2xl">
       <h3 class="text-amber-200 font-semibold mb-3">
         <template v-if="isDouluo">{{ st.character.name }} · {{ st.character.gender }} · {{ st.character.age }}岁</template>
         <template v-else>{{ worldName(st) }}</template>
