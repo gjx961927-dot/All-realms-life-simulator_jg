@@ -1,58 +1,29 @@
-"""权威状态模型 + 变动单(delta)校验钳制。后端是唯一账本。"""
+"""权威状态模型 + 变动单(delta)校验钳制。后端是唯一账本。
+
+混合通用化（见 docs/superpowers/specs/2026-08-10-multi-world-platform-design.md）：
+- 保留斗罗字段路径（character.soul_level / resources.gold / soul_rings），
+  同时新增通用 stats 字典，供自建世界使用。
+- 默认世界 = 斗罗：default_state(archive) / validate_delta(delta, state) /
+  apply_delta(state, delta) 不带 world 时按斗罗处理，旧调用与旧存档零改动。
+"""
 from __future__ import annotations
 
 from copy import deepcopy
 from typing import Any
 
-# 关键 NPC 好感度预置键
-DEFAULT_AFFECTION_CHARS = [
-    "唐三", "小舞", "戴沐白", "朱竹清", "奥斯卡", "宁荣荣",
-    "弗兰德", "玉小刚", "比比东", "千仞雪", "胡列娜",
-]
-
-# 魂环年限上限（第一环→第九环）
-RING_YEAR_CAPS = [423, 764, 1760, 5000, 12000, 20000, 50000, 80000, 100000]
-
-TALENT_TIERS = {"凡人档": (1, 3), "普通魂师档": (4, 6), "天才档": (7, 9), "怪物档": (9, 10)}
-ORIGIN_GOLD = {"平民": (5, 10), "小家族": (100, 300), "宗门子弟": (500, 800), "孤儿": (2, 5)}
+from . import worlds
 
 
-def default_state(archive: dict[str, Any]) -> dict[str, Any]:
-    """根据创建档案卡生成初始权威状态。"""
-    ch = archive.get("character", {})
-    innate = int(ch.get("innate_soul_power", 5))
-    origin = ch.get("origin", "平民")
-    lo, hi = ORIGIN_GOLD.get(origin, (5, 10))
-    gold = int(ch.get("initial_gold", hi))
-    return {
-        "character": {
-            "name": ch.get("name", "无名"), "gender": ch.get("gender", "?"),
-            "age": int(ch.get("age", 12)), "wuhun": ch.get("wuhun", "蓝银草"),
-            "wuhun_type": ch.get("wuhun_type", "器武魂"),
-            "innate_soul_power": innate, "soul_level": innate,
-            "talent_tier": ch.get("talent_tier", "普通魂师档"),
-            "origin": origin, "background": ch.get("background", ""),
-            "family": ch.get("family", ""), "secret": ch.get("secret", ""),
-            "traits": ch.get("traits", ""), "personality": ch.get("personality", []),
-            "desire_to_grow": int(ch.get("desire_to_grow", 5)),
-            "development_direction": ch.get("development_direction", "强攻系"),
-        },
-        "soul_rings": [],
-        "location": {"place": archive.get("start_location", "诺丁城"), "season": "春", "date": "第1年1月"},
-        "resources": {"gold": gold, "silver": 0, "copper": 0},
-        "affection": {c: 0 for c in DEFAULT_AFFECTION_CHARS},
-        "affection_last_seen": {c: 0 for c in DEFAULT_AFFECTION_CHARS},
-        "faction": {"武魂殿": 0, "七宝琉璃宗": 0, "史莱克学院": 0, "天斗皇室": 0, "星罗皇室": 0, "中立自由人": 0},
-        "inventory": list(ch.get("special_items", [])),
-        "notes": [],
-        "meta": {
-            "turn": 0, "month": 0, "rewind_left": 3, "achievements": [],
-            "direction": archive.get("direction", "自由/综合向"),
-            "timeline_binding": archive.get("timeline_binding", "半绑定"),
-            "session_id": archive.get("session_id", ""),
-            "created_at": archive.get("created_at", ""),
-        },
-    }
+def template_of(world) -> dict:
+    """把 world 参数解析成 state_template（world 可为 dict / id / None）。"""
+    if isinstance(world, dict):
+        return world.get("state_template", {})
+    if isinstance(world, str):
+        t = worlds.get_world_template(world)
+        if t:
+            return t
+    t = worlds.get_world_template("douluo")
+    return t or {}
 
 
 def _clamp_int(value, floor=None, ceil=None) -> int:
@@ -67,35 +38,179 @@ def _clamp_int(value, floor=None, ceil=None) -> int:
     return v
 
 
-def validate_delta(delta: dict, state: dict) -> dict:
-    """校验并钳制变动单，返回清洗后的 delta（不直接改 state）。"""
-    out = deepcopy(delta)
-    res = state["resources"]
-    out["gold"] = _clamp_int(delta.get("gold"), floor=-res["gold"])
-    out["silver"] = _clamp_int(delta.get("silver"), floor=-res["silver"])
-    out["copper"] = _clamp_int(delta.get("copper"), floor=-res["copper"])
+def _coerce_scalar(val, default):
+    """按默认值类型把创建档案的字段值规整成一致类型。"""
+    if val is None:
+        return default
+    if isinstance(default, bool):
+        return bool(val)
+    if isinstance(default, int):
+        return _clamp_int(val, floor=0)
+    if isinstance(default, list):
+        return list(val) if isinstance(val, list) else [val]
+    return str(val)
 
-    cur = state["character"]["soul_level"]
-    if "soul_level" in delta and delta["soul_level"] is not None:
-        target = _clamp_int(delta["soul_level"])
-        d = max(-2, min(2, target - cur))
-        out["soul_level"] = max(state["character"]["innate_soul_power"], cur + d)
-    else:
+
+def _character_field(ch: dict, key: str, spec) -> Any:
+    """单个 character 字段：标量取档案值，dict 规格按 init/floor_from 求值。"""
+    if isinstance(spec, dict):
+        val = int(spec.get("init", 0))
+        ff = spec.get("floor_from")
+        if ff and ch.get(ff) is not None:
+            try:
+                val = int(ch[ff])
+            except (TypeError, ValueError):
+                pass
+        return val
+    return _coerce_scalar(ch.get(key), spec)
+
+
+def _resource_init(spec: dict, archive: dict) -> int:
+    """初始资源值：from_archive 优先（档案显式指定，character 内或档案顶层均可），
+    其次 origin_defaults 映射，最后 init 兜底。"""
+    init = int(spec.get("init", 0))
+    ch = archive.get("character", {})
+    fa = spec.get("from_archive")
+    if fa:
+        val = ch.get(fa) if ch.get(fa) is not None else archive.get(fa)
+        if val is not None:
+            try:
+                return int(val)
+            except (TypeError, ValueError):
+                return init
+    of = spec.get("origin_field")
+    if of and ch.get(of) in spec.get("origin_defaults", {}):
+        return int(spec["origin_defaults"][ch[of]])
+    return init
+
+
+def default_state(archive: dict[str, Any], world=None) -> dict[str, Any]:
+    """根据创建档案卡 + 世界规格生成初始权威状态。"""
+    t = template_of(world)
+    ch = archive.get("character", {})
+
+    character = {}
+    for key, spec in t.get("character", {}).items():
+        character[key] = _character_field(ch, key, spec)
+
+    resources = {
+        name: _resource_init(spec, archive)
+        for name, spec in t.get("resources", {}).items()
+    }
+    stats = {name: int(spec.get("init", 0)) for name, spec in t.get("stats", {}).items()}
+
+    aff_chars = t.get("affection_chars", [])
+    factions = t.get("factions", [])
+    start_location = t.get("start_location", archive.get("start_location", "未知地点"))
+    meta_rewind = t.get("meta", {}).get("rewind_left", 3)
+
+    state: dict[str, Any] = {
+        "character": character,
+        "location": {"place": start_location, "season": "春", "date": "第1年1月"},
+        "resources": resources,
+        "stats": stats,
+        "affection": {c: 0 for c in aff_chars},
+        "affection_last_seen": {c: 0 for c in aff_chars},
+        "faction": {f: 0 for f in factions},
+        "inventory": list(ch.get("special_items", [])),
+        "notes": [],
+        "meta": {
+            "turn": 0, "month": 0, "rewind_left": meta_rewind, "achievements": [],
+            "direction": archive.get("direction", "自由/综合向"),
+            "timeline_binding": archive.get("timeline_binding", "半绑定"),
+            "session_id": archive.get("session_id", ""),
+            "created_at": archive.get("created_at", ""),
+            "world_id": (world.get("id") if isinstance(world, dict) else world) or "douluo",
+            "world_name": world.get("name", "斗罗大陆") if isinstance(world, dict) else "斗罗大陆",
+        },
+    }
+    if t.get("rings"):
+        state["soul_rings"] = []
+    return state
+
+
+def validate_delta(delta: dict, state: dict, world=None) -> dict:
+    """校验并钳制变动单，返回清洗后的 delta（不直接改 state）。
+
+    同时接受通用键（resources/stats 增量）与斗罗旧键（gold/silver/copper、
+    soul_level 绝对目标、soul_ring_add）。输出保留旧键镜像以兼容旧调用。
+    """
+    t = template_of(world)
+    out = deepcopy(delta) if isinstance(delta, dict) else {}
+
+    # ── resources：通用 dict + 斗罗旧键别名合并，钳到 min ──
+    res = state["resources"]
+    res_spec = t.get("resources", {})
+    res_deltas: dict[str, int] = {}
+    for k, v in (out.get("resources") or {}).items():
+        if k in res:
+            res_deltas[k] = res_deltas.get(k, 0) + _clamp_int(v)
+    for legacy in ("gold", "silver", "copper"):
+        if legacy in out and legacy in res:
+            res_deltas[legacy] = res_deltas.get(legacy, 0) + _clamp_int(out[legacy])
+    for name, inc in res_deltas.items():
+        floor = res_spec.get(name, {}).get("min", 0) - res[name]  # 最多扣到 min
+        res_deltas[name] = max(floor, inc)
+    out["resources"] = res_deltas
+    # 旧键镜像（兼容既有断言/旧代码读 out["gold"]）
+    out["gold"] = res_deltas.get("gold", 0)
+    out["silver"] = res_deltas.get("silver", 0)
+    out["copper"] = res_deltas.get("copper", 0)
+
+    # ── stats：通用属性增量，max_step 限步、min/max 限界 ──
+    stats_spec = t.get("stats", {})
+    stats_d: dict[str, int] = {}
+    for k, v in (out.get("stats") or {}).items():
+        if k not in state.get("stats", {}):
+            continue  # 未知属性忽略（越权钳制）
+        inc = _clamp_int(v)
+        spec = stats_spec.get(k, {})
+        ms = spec.get("max_step")
+        if ms is not None:
+            inc = max(-int(ms), min(int(ms), inc))
+        cur = state["stats"][k]
+        lo = spec.get("min", -10**9)
+        hi = spec.get("max", 10**9)
+        inc = max(lo - cur, min(hi - cur, inc))
+        stats_d[k] = inc
+    out["stats"] = stats_d
+
+    # ── 等级字段（斗罗旧键）：绝对目标，max_step 限步、floor_from 兜底 ──
+    lf = t.get("level_field")
+    if lf and lf in state["character"]:
+        if lf in out and out[lf] is not None:
+            target = _clamp_int(out[lf])
+            cur = state["character"].get(lf, 0)
+            char_spec = t.get("character", {}).get(lf)
+            ms = char_spec.get("max_step", 2) if isinstance(char_spec, dict) else 2
+            d = max(-int(ms), min(int(ms), target - cur))
+            ff = char_spec.get("floor_from") if isinstance(char_spec, dict) else None
+            floor = _clamp_int(state["character"].get(ff, 0)) if ff else 0
+            out[lf] = max(floor, cur + d)
+        else:
+            out.pop(lf, None)
+    # 斗罗旧键 soul_level 只在命中 character 的等级字段上生效，否则丢弃
+    if "soul_level" in out and (lf != "soul_level" or lf not in state["character"]):
         out.pop("soul_level", None)
 
-    aff = state["affection"]
-    out["affection"] = {}
-    for name, inc in (delta.get("affection") or {}).items():
-        if name in aff:
-            out["affection"][name] = max(-100, min(100, aff[name] + _clamp_int(inc)))
+    # ── affection：增量，钳到 [affection_min, affection_max]，允许动态新增角色 ──
+    aff_min = t.get("affection_min", -100)
+    aff_max = t.get("affection_max", 100)
+    affection: dict[str, int] = {}
+    for name, inc in (out.get("affection") or {}).items():
+        cur = state["affection"].get(name, 0)
+        affection[name] = max(aff_min, min(aff_max, cur + _clamp_int(inc)))
+    out["affection"] = affection
 
-    rings = state["soul_rings"]
-    if delta.get("soul_ring_add"):
-        slot = len(rings) + 1
-        if slot <= 9:
-            add = dict(delta["soul_ring_add"])
+    # ── rings（斗罗专属进阶表）：按 cap_slots 上限钳制年限 ──
+    ring_spec = t.get("rings")
+    if ring_spec and out.get("soul_ring_add"):
+        caps = ring_spec.get("cap_slots", [])
+        slot = len(state.get("soul_rings", [])) + 1
+        if slot <= len(caps):
+            add = dict(out["soul_ring_add"])
             add["slot"] = slot
-            add["years"] = _clamp_int(add.get("years"), floor=0, ceil=RING_YEAR_CAPS[slot - 1])
+            add["years"] = _clamp_int(add.get("years"), floor=0, ceil=caps[slot - 1])
             add["beast"] = str(add.get("beast", "魂兽"))
             add["skill"] = str(add.get("skill", "未知魂技"))
             add["attribute"] = str(add.get("attribute", "无"))

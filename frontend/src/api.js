@@ -71,6 +71,41 @@ export async function postSse(url, body, handlers, timeoutMs = 90000) {
   }
 }
 
+// GET JSON 请求（世界列表）：带超时与 abort
+async function getJson(url, timeoutMs = 15000) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    let resp
+    try {
+      resp = await fetch(url, { signal: controller.signal })
+    } catch {
+      throw new Error('请求超时或网络中断，请重试')
+    }
+    return await parseJson(resp)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+// multipart/form-data 请求（上传小说建世界）：不手动设 Content-Type，
+// 让浏览器自动带 multipart boundary；耗时较长故超时放宽到 180s。
+async function postForm(url, formData, timeoutMs = 180000) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    let resp
+    try {
+      resp = await fetch(url, { method: 'POST', body: formData, signal: controller.signal })
+    } catch {
+      throw new Error('请求超时或网络中断，请重试')
+    }
+    return await parseJson(resp)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 // 普通 JSON 请求（激活/恢复/查询）：带超时与 abort，避免后端不可达时把用户
 // 卡在"处理中"状态无限等待。
 async function postJson(url, body, timeoutMs = 15000) {
@@ -110,4 +145,8 @@ export const api = {
   activate: ({ code, client_id }) => postJson('/api/activate', { code, client_id }),
   entitlement: ({ client_id }) => postJson('/api/entitlement', { client_id }),
   restore: ({ token, client_id }) => postJson('/api/restore', { token, client_id }),
+  // 世界系统
+  worlds: (client_id) => getJson(`/api/worlds?client_id=${encodeURIComponent(client_id || '')}`),
+  buildWorld: (formData) => postForm('/api/worlds/build', formData, 180000),
+  deleteWorld: ({ world_id, client_id }) => postJson('/api/worlds/delete', { world_id, client_id }),
 }

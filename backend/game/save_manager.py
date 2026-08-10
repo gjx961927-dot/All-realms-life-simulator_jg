@@ -94,7 +94,8 @@ def create_savepoint(session_id: str, state: dict, history: list[str],
     return {
         "id": sp_id, "time": ts, "turn": state["meta"]["turn"],
         "place": state["location"]["place"], "name": state["character"]["name"],
-        "soul_level": state["character"]["soul_level"],
+        # 自建世界可能没有斗罗的 soul_level 字段
+        "soul_level": state["character"].get("soul_level", 0),
     }
 
 
@@ -108,7 +109,7 @@ def list_sessions() -> list[dict]:
                 out.append({
                     "session_id": d.name,
                     "name": st["character"]["name"],
-                    "soul_level": st["character"]["soul_level"],
+                    "soul_level": st["character"].get("soul_level", 0),
                     "turn": st["meta"]["turn"],
                     "place": st["location"]["place"],
                     "date": st["location"]["date"],

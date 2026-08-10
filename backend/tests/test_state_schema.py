@@ -21,6 +21,15 @@ def test_default_state_starts_at_innate():
     assert s["affection"]["唐三"] == 0
 
 
+def test_initial_gold_at_archive_root():
+    # 前端 CreationWizard 把 initial_gold 放在档案顶层 → 应从档案根层读取
+    a = make_archive()
+    del a["character"]["initial_gold"]
+    a["initial_gold"] = 88
+    s = default_state(a)
+    assert s["resources"]["gold"] == 88
+
+
 def test_validate_clamps_gold_non_negative():
     s = default_state(make_archive())
     d = validate_delta({"gold": -999}, s)

@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .state_schema import validate_delta
+from .state_schema import template_of, validate_delta
 
 
 def _guess_season(date: str) -> str:
@@ -21,17 +21,25 @@ def _guess_season(date: str) -> str:
     return "春"
 
 
-def apply_delta(state: dict, raw_delta: dict) -> dict:
-    """校验 → 落账 → 好感衰减 → 季节 → 回合自增。就地修改 state。"""
-    delta = validate_delta(raw_delta, state)
+def apply_delta(state: dict, raw_delta: dict, world=None) -> dict:
+    """校验 → 落账 → 好感衰减 → 季节 → 回合自增。就地修改 state。
 
-    res = state["resources"]
-    res["gold"] += delta.get("gold", 0)
-    res["silver"] += delta.get("silver", 0)
-    res["copper"] += delta.get("copper", 0)
+    world 决定等级字段名与好感钳制区间；缺省按斗罗处理（向后兼容）。
+    """
+    t = template_of(world)
+    delta = validate_delta(raw_delta, state, world)
 
-    if "soul_level" in delta:
-        state["character"]["soul_level"] = delta["soul_level"]
+    # 资源：通用 dict 增量（validate_delta 已把旧键 gold/silver/copper 并入）
+    for name, inc in delta.get("resources", {}).items():
+        state["resources"][name] = state["resources"].get(name, 0) + inc
+    # 属性：通用 stats 增量
+    for name, inc in delta.get("stats", {}).items():
+        state.setdefault("stats", {})[name] = state["stats"].get(name, 0) + inc
+
+    # 等级字段（斗罗 soul_level）：validate_delta 输出已是钳制后的绝对目标
+    lf = t.get("level_field")
+    if lf and lf in state["character"] and lf in delta:
+        state["character"][lf] = delta[lf]
 
     # 先推进月份，再标记本回合见过的人，避免刚见面的角色被误判为长期未见面
     md = delta.get("month_delta", 0)
@@ -40,12 +48,12 @@ def apply_delta(state: dict, raw_delta: dict) -> dict:
 
     touched = set()
     for name, val in delta.get("affection", {}).items():
-        state["affection"][name] = val
-        state["affection_last_seen"][name] = state["meta"]["month"]
+        state.setdefault("affection", {})[name] = val
+        state.setdefault("affection_last_seen", {})[name] = state["meta"]["month"]
         touched.add(name)
 
     if delta.get("soul_ring_add"):
-        state["soul_rings"].append(delta["soul_ring_add"])
+        state.setdefault("soul_rings", []).append(delta["soul_ring_add"])
 
     for item in delta.get("inventory_add", []):
         if item not in state["inventory"]:
@@ -63,14 +71,16 @@ def apply_delta(state: dict, raw_delta: dict) -> dict:
 
     # 好感衰减：本月推进后，未在本回合见面的角色按未见面月数衰减
     if md > 0:
-        for name in state["affection"]:
+        aff = state.setdefault("affection", {})
+        last_seen = state.setdefault("affection_last_seen", {})
+        for name in aff:
             if name in touched:
                 continue
-            last = state["affection_last_seen"].get(name, 0)
+            last = last_seen.get(name, 0)
             gap = state["meta"]["month"] - last
             if gap >= 1:
-                state["affection"][name] = max(-100, state["affection"][name] - min(gap, 3))
-                state["affection_last_seen"][name] = state["meta"]["month"]
+                aff[name] = max(t.get("affection_min", -100), aff[name] - min(gap, 3))
+                last_seen[name] = state["meta"]["month"]
 
     state["meta"]["turn"] += 1
     return state

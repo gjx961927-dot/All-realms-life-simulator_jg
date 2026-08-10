@@ -19,6 +19,8 @@ const TIER_RANGE = { '凡人档': [1, 3], '普通魂师档': [4, 6], '天才档'
 
 // 出身 → 初始金币区间
 const ORIGIN_GOLD = { '平民': [5, 10], '小家族': [100, 300], '宗门子弟': [500, 800], '孤儿': [2, 5] }
+// 未显式填金币时的默认值（取区间上界，对齐后端 douluo.json origin_defaults）
+const ORIGIN_GOLD_HI = { '平民': 10, '小家族': 300, '宗门子弟': 800, '孤儿': 5 }
 
 const IDENTITIES = [
   { key: '穿越者', hint: '带着现代记忆醒来，知道斗罗大陆走向' },
@@ -76,6 +78,10 @@ function buildArchive() {
     start_location: draft.origin,
     direction: draft.direction,
     timeline_binding: draft.timelineBinding,
+    // 初始金魂币：玩家显式填写优先，否则按出身取区间上界（与斗罗规格 origin_defaults 对齐）
+    initial_gold: draft.gold !== undefined && draft.gold !== ''
+      ? Number(draft.gold)
+      : (ORIGIN_GOLD_HI[draft.origin] ?? 10),
   }
 }
 </script>

@@ -1,5 +1,5 @@
 <script setup>
-import { game, ui, draft, commitTurn, clientId, isGateError } from '../store'
+import { game, ui, draft, commitTurn, clientId, isGateError, worldName } from '../store'
 import { postSse, api } from '../api'
 import { renderMd } from '../md'
 import NarrativeStream from '../components/NarrativeStream.vue'
@@ -117,9 +117,12 @@ function onResume(payload) {
     <!-- pr-40：为右上角常驻的自由度按钮（约130px）预留空间，避免遮挡魂力等级读数 -->
     <header class="flex items-center justify-between px-4 py-2 border-b border-stone-800 bg-stone-950/80 pr-40">
       <button @click="ui.showSave = true" class="text-sm text-stone-400 hover:text-amber-300">💾 存档/读档</button>
-      <h1 class="text-sm text-stone-300 tracking-widest">斗罗大陆人生模拟器</h1>
+      <h1 class="text-sm text-stone-300 tracking-widest">{{ worldName(game.state) }}</h1>
       <span class="text-sm text-stone-500 w-20 text-right">
-        {{ game.state?.character?.soul_level ?? '—' }}级
+        <template v-if="!game.state?.meta?.world_id || game.state.meta.world_id === 'douluo'">
+          {{ game.state?.character?.soul_level ?? '—' }}级
+        </template>
+        <template v-else>第{{ game.state?.meta?.turn ?? '—' }}回合</template>
       </span>
     </header>
 

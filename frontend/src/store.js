@@ -47,6 +47,38 @@ export const ui = reactive({
   activationMsg: '',       // 触发弹窗的原因提示（门禁 403 时的说明）
 })
 
+// ── 世界系统（平台化）─────────────────────────────
+export const SITE_NAME = '万界人生模拟器'
+
+// 世界广场数据：官方世界 + 我创建的世界（仅作者本人可见）。
+// world_summary = {id, name, desc, kind, owner, created_at, creation_schema, summary}
+export const worlds = reactive({
+  builtin: [],
+  mine: [],
+  selected: null,    // 当前选中的世界（创建/开局用）
+  loading: false,
+})
+
+export async function loadWorlds() {
+  worlds.loading = true
+  try {
+    const d = await api.worlds(clientId())
+    worlds.builtin = d.builtin || []
+    worlds.mine = d.mine || []
+  } catch { /* 后端未启动等场景静默 */ } finally { worlds.loading = false }
+}
+
+export function selectWorld(w) {
+  worlds.selected = w
+}
+
+// 世界名优先取会话状态 meta.world_name（冷启动也可用），兜底显示平台名
+export function worldName(state) {
+  if (state?.meta?.world_name) return state.meta.world_name
+  if (worlds.selected) return worlds.selected.name
+  return SITE_NAME
+}
+
 // ── 订阅 / 免费试玩 ─────────────────────────────
 // 浏览器身份：localStorage 持久化，服务端按此判定订阅激活状态。
 // 用 crypto.randomUUID 生成（高熵，降低被猜中顶号的风险）；非安全上下文回落 Math.random。

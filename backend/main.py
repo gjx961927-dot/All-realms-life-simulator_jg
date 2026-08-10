@@ -5,13 +5,14 @@ import json
 import os
 import shutil
 import threading
+import time
 import uuid
 from copy import deepcopy
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -19,11 +20,14 @@ from openai import OpenAI
 from pydantic import BaseModel
 
 from game import save_manager as sm
+from game import worlds
 from game.game_engine import apply_delta
+from game.novel_parser import extract_text, sample_text, validate_upload_size
 from game.prompt_builder import (
     build_narrative_messages, build_opening_messages, build_settle_messages,
 )
 from game.state_schema import default_state
+from game.world_builder import _friendly_build_error, build_world as _call_build_world
 
 load_dotenv()
 
@@ -191,6 +195,35 @@ def _bump_trial(client_id: str | None) -> None:
         sm.save_activations(acts)
 
 
+# ── 世界系统（世界 = JSON 规格）──────────────────────────────
+def _resolve_world(world_id: str | None, client_id: str | None) -> dict:
+    """解析世界：缺省回落 douluo；自建世界校验作者（非作者一律 404，不泄露存在）。"""
+    wid = (world_id or "").strip() or "douluo"
+    w = worlds.get_world(wid)
+    if w is None:
+        raise HTTPException(404, "世界不存在")
+    if w["kind"] == "custom" and w.get("owner") != _norm_cid(client_id):
+        raise HTTPException(404, "世界不存在")
+    return w
+
+
+# 建世界限流：单 client 5 次/小时（构建用玩家 Key 计费，但存储/IO 仍是站点资源）
+_BUILD_WINDOW = 3600
+_BUILD_LIMIT = 5
+_build_history: dict[str, list[float]] = {}
+_BUILD_LOCK = threading.Lock()
+
+
+def _check_build_rate(client_id: str) -> None:
+    now = time.time()
+    with _BUILD_LOCK:
+        hist = _build_history.setdefault(client_id, [])
+        hist[:] = [t for t in hist if now - t < _BUILD_WINDOW]
+        if len(hist) >= _BUILD_LIMIT:
+            raise HTTPException(429, "建世界次数已达上限（5 次/小时），请稍后再试。")
+        hist.append(now)
+
+
 # 会话内存缓存：session_id -> {"state","history","archive","last_options","turns","undo_stack"}
 _SESSIONS: dict[str, dict] = {}
 
@@ -214,9 +247,15 @@ def _new_session(state: dict, history: list, archive: dict,
 class NewGameRequest(BaseModel):
     archive: dict
     session_id: str | None = None
+    world_id: str | None = None  # 世界 id（缺省 = douluo）
     api_key: str | None = None  # BYOK：玩家自带 DeepSeek Key，缺省回落服务端 key
     freedom: int = DEFAULT_FREEDOM  # 自由度档位 1-5，控制每回合叙述字数
     client_id: str | None = None  # 浏览器身份：订阅门禁按此判断激活状态
+
+
+class WorldDeleteRequest(BaseModel):
+    world_id: str
+    client_id: str | None = None
 
 
 class ActRequest(BaseModel):
@@ -323,14 +362,17 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False,
     sess = _load_session(session_id)
     state, base_history = sess["state"], list(sess["history"])
     tier = _freedom_tier(freedom)
+    # 世界从会话状态恢复（旧存档无 world_id → 回落斗罗）
+    world = worlds.get_world(state.get("meta", {}).get("world_id", "douluo")) \
+        or worlds.get_world("douluo")
 
     if opening:
-        msgs = build_opening_messages(state, sess["archive"], tier["chars"])
+        msgs = build_opening_messages(state, sess["archive"], tier["chars"], world)
         turn_history = base_history
     else:
         user_msg = json.dumps({"role": "user", "content": player_action}, ensure_ascii=False)
         turn_history = base_history + [user_msg]
-        msgs = build_narrative_messages(state, turn_history, player_action, tier["chars"])
+        msgs = build_narrative_messages(state, turn_history, player_action, tier["chars"], world)
 
     def gen():
         try:
@@ -341,7 +383,7 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False,
                 yield _sse("text", {"content": piece})
             narrative = "".join(parts)
             # ② 结算：需完整叙述后才能算状态增量（失败自愈为 {}，不影响本回合结束）
-            settle_msgs = build_settle_messages(state, turn_history, narrative)
+            settle_msgs = build_settle_messages(state, turn_history, narrative, world)
             settle = _call_settle(settle_msgs, api_key)
         except Exception as e:
             # 失败时不写 history，避免玩家重试时重复追加同一行动。
@@ -363,7 +405,7 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False,
             })
             sess["undo_stack"] = sess["undo_stack"][-UNDO_LIMIT:]
 
-        apply_delta(state, settle.get("state_delta") or {})
+        apply_delta(state, settle.get("state_delta") or {}, world)
 
         # 注意：turn_history 来自闭包，这里只读；写入用新变量，避免遮蔽闭包变量
         new_history = turn_history + [json.dumps({"role": "assistant", "content": narrative}, ensure_ascii=False)]
@@ -420,11 +462,12 @@ def list_saves():
 @app.post("/api/new-game")
 def new_game(req: NewGameRequest):
     _gate_for(req.client_id)  # 订阅门禁：未激活且试玩用尽 → 403
+    world = _resolve_world(req.world_id, req.client_id)
     session_id = req.session_id or uuid.uuid4().hex[:12]
     archive = req.archive
     archive["session_id"] = session_id
     archive["created_at"] = datetime.now().isoformat()
-    state = default_state(archive)
+    state = default_state(archive, world)
     sm.save_state(session_id, state, [])
     sm.save_turns(session_id, [], [])
     _SESSIONS[session_id] = _new_session(state, [], archive)
@@ -625,6 +668,62 @@ def delete(req: SessionRequest):
     if d.exists():
         shutil.rmtree(d)
     _SESSIONS.pop(req.session_id, None)
+    return {"ok": True}
+
+
+# ── 世界系统：广场列表 / 上传小说建世界 / 删除自建世界 ────
+@app.get("/api/worlds")
+def list_worlds(client_id: str | None = None):
+    """世界广场：官方世界对所有人可见；自建世界仅作者本人可见。"""
+    cid = _norm_cid(client_id)
+    builtin = [worlds.world_summary(w) for w in worlds.builtin_worlds()]
+    mine = [worlds.world_summary(w) for w in worlds.custom_worlds()
+            if w.get("owner") == cid]
+    return {"builtin": builtin, "mine": mine}
+
+
+@app.post("/api/worlds/build")
+async def build_world(file: UploadFile = File(...), api_key: str | None = Form(None),
+                      client_id: str | None = Form(None)):
+    """上传小说 → 抽样精读 → 玩家自己的 DeepSeek Key 建世界框架 → 落盘。
+
+    站点零成本（玩家 Key 计费）；不存小说原文；单 client 限流 5 次/小时。
+    """
+    cid = _norm_cid(client_id)
+    if not api_key or not api_key.strip():
+        raise HTTPException(400, "请先填写你自己的 DeepSeek API Key，建世界功能需要用它调用 DeepSeek。")
+    _check_build_rate(cid or "anon")
+    # 分块读取并提前拦截超大文件，避免整块读进内存（上限 10MB）
+    _MAX_UPLOAD = 10 * 1024 * 1024
+    raw = b""
+    while True:
+        chunk = await file.read(1024 * 256)
+        if not chunk:
+            break
+        raw += chunk
+        if len(raw) > _MAX_UPLOAD:
+            raise HTTPException(400, "文件超过 10MB，请截取部分章节后再上传")
+    try:
+        validate_upload_size(raw)
+        text = extract_text(file.filename or "", raw)
+        sample = sample_text(text)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    try:
+        spec = _call_build_world(sample, api_key, cid)
+    except Exception as e:
+        raise HTTPException(400, _friendly_build_error(e))
+    worlds.save_custom_world(spec)
+    return worlds.world_summary(spec)
+
+
+@app.post("/api/worlds/delete")
+def delete_world(req: WorldDeleteRequest):
+    """删除自建世界（仅作者本人）。官方世界不可删。"""
+    w = _resolve_world(req.world_id, req.client_id)
+    if w["kind"] != "custom":
+        raise HTTPException(400, "官方世界不能删除")
+    worlds.delete_custom_world(req.world_id)
     return {"ok": True}
 
 

@@ -2,6 +2,10 @@
 import { computed } from 'vue'
 import { draft } from '../store'
 
+const props = defineProps({
+  archive: { type: Object, default: null },
+  world: { type: Object, default: null },
+})
 const emit = defineEmits(['confirm', 'back'])
 
 const TALENT_NOTE = {
@@ -10,6 +14,9 @@ const TALENT_NOTE = {
   '天才档': '先天 7-9 · 顶级武魂级别',
   '怪物档': '先天 9-10 · 慎选，开局不超原著顶级天才范围',
 }
+
+// 自建世界（非斗罗）：档案来自 GenericWizard，用 world.creation_schema 的 label 展示
+const isGeneric = computed(() => props.world && props.world.id !== 'douluo')
 
 const card = computed(() => ({
   name: draft.name || '无名',
@@ -31,14 +38,42 @@ const card = computed(() => ({
   gold: draft.gold ?? '按出身',
   items: draft.specialItems || '无',
 }))
+
+// 通用世界档案展示：label 取自 creation_schema，空值跳过
+const genericRows = computed(() => {
+  const labels = {}
+  for (const st of props.world?.creation_schema?.steps || []) {
+    for (const f of st.fields || []) labels[f.key] = f.label || f.key
+  }
+  const ch = props.archive?.character || {}
+  return Object.entries(ch)
+    .filter(([, v]) => v !== undefined && v !== null && v !== '')
+    .map(([k, v]) => ({
+      label: labels[k] || k,
+      value: Array.isArray(v) ? v.join('、') : String(v),
+    }))
+})
 </script>
 
 <template>
   <div class="max-w-xl mx-auto px-4 py-8">
     <div class="rounded-lg border border-amber-800/60 bg-stone-900/80 p-6 shadow-2xl">
       <h2 class="text-center text-2xl font-bold text-amber-200 mb-1">角色档案卡</h2>
-      <p class="text-center text-sm text-stone-500 mb-6">确认后，你的斗罗大陆之行正式开始</p>
-      <dl class="space-y-2 text-sm">
+      <p class="text-center text-sm text-stone-500 mb-6">
+        {{ isGeneric ? `确认后，你在「${world.name}」的旅程正式开始` : '确认后，你的斗罗大陆之行正式开始' }}
+      </p>
+
+      <!-- 通用世界（自建）：按 creation_schema 字段展示 -->
+      <dl v-if="isGeneric" class="space-y-2 text-sm">
+        <div v-for="row in genericRows" :key="row.label"
+          class="flex justify-between border-b border-stone-800 pb-2">
+          <dt class="text-stone-400">{{ row.label }}</dt>
+          <dd class="text-stone-100 text-right">{{ row.value }}</dd>
+        </div>
+      </dl>
+
+      <!-- 斗罗大陆：专属档案卡 -->
+      <dl v-else class="space-y-2 text-sm">
         <div class="flex justify-between border-b border-stone-800 pb-2"><dt class="text-stone-400">姓名</dt><dd class="text-stone-100">{{ card.name }}（{{ card.gender }}，{{ card.age }}岁）</dd></div>
         <div class="flex justify-between border-b border-stone-800 pb-2"><dt class="text-stone-400">身份</dt><dd class="text-stone-100 text-right">{{ card.identity }}</dd></div>
         <div class="flex justify-between border-b border-stone-800 pb-2"><dt class="text-stone-400">武魂</dt><dd class="text-stone-100">{{ card.wuhun }}</dd></div>

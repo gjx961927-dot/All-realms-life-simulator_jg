@@ -5,15 +5,67 @@ import json
 from pathlib import Path
 from typing import Any
 
+from . import worlds
+
 RULES_PATH = Path(__file__).resolve().parent.parent / "prompts" / "system_prompt.txt"
 _SYSTEM = RULES_PATH.read_text(encoding="utf-8")
+_DOULUO = worlds.get_world("douluo")  # 无 world 时的默认规则书来源
 
 
-def system_prompt() -> str:
+def system_prompt(world: dict | None = None) -> str:
+    """规则书全文：有世界取世界 rulebook，否则斗罗默认。"""
+    if isinstance(world, dict) and world.get("rulebook"):
+        return world["rulebook"]
     return _SYSTEM
 
 
-def state_summary(state: dict) -> str:
+def _world_or_douluo(world: dict | None) -> dict:
+    return world if isinstance(world, dict) else _DOULUO
+
+
+def _label_map(world: dict) -> dict:
+    """creation_schema 字段 key → 中文 label，供通用摘要美化显示。"""
+    labels: dict[str, str] = {}
+    for step in world.get("creation_schema", {}).get("steps", []):
+        for f in step.get("fields", []):
+            if f.get("key"):
+                labels[f["key"]] = f.get("label") or f["key"]
+    return labels
+
+
+def _generic_summary(state: dict, world: dict) -> str:
+    c = state["character"]
+    labels = _label_map(world)
+    lines = []
+    for k, v in c.items():
+        if isinstance(v, list):
+            v = "、".join(v)
+        if v in (None, "", [], ()):
+            continue
+        label = labels.get(k, k)
+        lines.append(f"{label}：{v}")
+    lines.append(f"所在地：{state['location']['place']} | 时间：{state['location']['date']}（{state['location']['season']}）")
+    res = state["resources"]
+    if res:
+        lines.append("资源：" + "，".join(f"{k}{v}" for k, v in res.items() if v != 0))
+    st = state.get("stats", {})
+    if st:
+        lines.append("属性：" + "，".join(f"{k}{v}" for k, v in st.items() if v != 0))
+    aff = "，".join(f"{k}{v}" for k, v in sorted(
+        state["affection"].items(), key=lambda x: -x[1]) if v)
+    if aff:
+        lines.append(f"好感度：{aff}")
+    if state["faction"]:
+        f = "，".join(f"{k}{v}" for k, v in state["faction"].items() if v)
+        if f:
+            lines.append(f"势力声望：{f}")
+    lines.append(f"道具：{state['inventory']}")
+    if state["notes"]:
+        lines.append(f"笔记：{state['notes']}")
+    return "\n".join(lines)
+
+
+def _douluo_summary(state: dict) -> str:
     c = state["character"]
     rings = "；".join(
         f"第{r['slot']}环·{r['years']}年·{r['beast']}" for r in state["soul_rings"]
@@ -34,6 +86,14 @@ def state_summary(state: dict) -> str:
         f"笔记：{state['notes']}\n"
         f"游玩方向：{state['meta']['direction']} | 时间线绑定：{state['meta']['timeline_binding']}"
     )
+
+
+def state_summary(state: dict, world: dict | None = None) -> str:
+    """按世界类型渲染状态摘要：斗罗走专属格式，其余走通用模板。"""
+    world = _world_or_douluo(world)
+    if world.get("summary") == "douluo":
+        return _douluo_summary(state)
+    return _generic_summary(state, world)
 
 
 def _history_messages(history: list[str], limit: int = 60,
@@ -86,32 +146,45 @@ def _append_length_hint(text: str, chars: int | None) -> str:
 
 
 def build_narrative_messages(state: dict, history: list[str], player_action: str,
-                             chars: int | None = None) -> list[dict]:
-    msgs = [{"role": "system", "content": _SYSTEM}]
-    msgs.append({"role": "system", "content": "【当前状态】\n" + state_summary(state)})
+                             chars: int | None = None, world: dict | None = None) -> list[dict]:
+    world = _world_or_douluo(world)
+    msgs = [{"role": "system", "content": system_prompt(world)}]
+    msgs.append({"role": "system", "content": "【当前状态】\n" + state_summary(state, world)})
     msgs.extend(_history_messages(history))
     user = f"【你的行动】\n{player_action}\n\n（请按叙述规则续写世界，结尾给出选项）"
     msgs.append({"role": "user", "content": _append_length_hint(user, chars)})
     return msgs
 
 
-def build_opening_messages(state: dict, archive: dict, chars: int | None = None) -> list[dict]:
-    msgs = [{"role": "system", "content": _SYSTEM}]
-    msgs.append({"role": "system", "content": "【新角色状态】\n" + state_summary(state)})
-    user = (
-        f"新玩家已创建角色，档案卡：{json.dumps(archive, ensure_ascii=False)}。\n"
-        "请写出这场斗罗大陆之行的开场白：交代当前地点、季节、出场人物或氛围，"
-        "让玩家感受到自己是谁、身在何处，结尾给出 3-4 个行动选项。"
-        "若玩家选择的是原创/穿越/重生身份，请在叙述中自然体现。\n"
-        "请以【地点·场景·季节·时段】开头。"
-    )
+def build_opening_messages(state: dict, archive: dict, chars: int | None = None,
+                           world: dict | None = None) -> list[dict]:
+    world = _world_or_douluo(world)
+    msgs = [{"role": "system", "content": system_prompt(world)}]
+    msgs.append({"role": "system", "content": "【新角色状态】\n" + state_summary(state, world)})
+    if world.get("summary") == "douluo":
+        user = (
+            f"新玩家已创建角色，档案卡：{json.dumps(archive, ensure_ascii=False)}。\n"
+            "请写出这场斗罗大陆之行的开场白：交代当前地点、季节、出场人物或氛围，"
+            "让玩家感受到自己是谁、身在何处，结尾给出 3-4 个行动选项。"
+            "若玩家选择的是原创/穿越/重生身份，请在叙述中自然体现。\n"
+            "请以【地点·场景·季节·时段】开头。"
+        )
+    else:
+        user = (
+            f"新玩家已创建角色，档案卡：{json.dumps(archive, ensure_ascii=False)}。\n"
+            f"请写出这场{world.get('name', '未知世界')}之行的开场白：交代当前地点、季节、"
+            "出场人物或氛围，让玩家感受到自己是谁、身在何处，结尾给出 3-4 个行动选项。\n"
+            "请以【地点·场景·季节·时段】开头。"
+        )
     msgs.append({"role": "user", "content": _append_length_hint(user, chars)})
     return msgs
 
 
-def build_settle_messages(state: dict, history: list[str], narrative: str) -> list[dict]:
-    msgs = [{"role": "system", "content": _SYSTEM}]
-    msgs.append({"role": "system", "content": "【当前状态】\n" + state_summary(state)})
+def build_settle_messages(state: dict, history: list[str], narrative: str,
+                          world: dict | None = None) -> list[dict]:
+    world = _world_or_douluo(world)
+    msgs = [{"role": "system", "content": system_prompt(world)}]
+    msgs.append({"role": "system", "content": "【当前状态】\n" + state_summary(state, world)})
     msgs.extend(_history_messages(history))
     msgs.append({"role": "user", "content":
         f"刚才的叙述如下：\n{narrative}\n\n"
