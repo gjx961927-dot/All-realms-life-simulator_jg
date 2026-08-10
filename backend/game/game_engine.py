@@ -8,7 +8,12 @@ from .state_schema import template_of, validate_delta
 
 
 def _guess_season(date: str) -> str:
-    m = re.search(r"(\d{1,2})月", date or "")
+    s = date or ""
+    # 关键词日期（如「入冬后」「春日」）：按出现的中文季节词直接判定
+    for kw, season in (("春", "春"), ("夏", "夏"), ("秋", "秋"), ("冬", "冬")):
+        if kw in s:
+            return season
+    m = re.search(r"(\d{1,2})月", s)
     if m:
         mo = int(m.group(1))
         if mo in (12, 1, 2):

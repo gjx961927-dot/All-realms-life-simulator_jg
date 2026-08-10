@@ -89,6 +89,24 @@ def _wanwusheng_summary(state: dict) -> str:
     )
 
 
+def _gebi_summary(state: dict) -> str:
+    c = state["character"]
+    aff = "，".join(f"{k}{v}" for k, v in sorted(
+        state["affection"].items(), key=lambda x: -x[1]) if v)
+    stats = state.get("stats", {})
+    return (
+        f"姓名：{c['name']} | 性别：{c['gender']} | 年龄：{c['age']} | 职业：{c.get('job', '?')}\n"
+        f"感情现状：{c.get('status') or '无'} | 心动值：{c.get('heart', 0)}/100\n"
+        f"特质：{'、'.join(c.get('traits') or []) or '无'} | 执念：{c.get('secret') or '无'}\n"
+        f"所在地：{state['location']['place']} | 时间：{state['location']['date']}（{state['location']['season']}）\n"
+        f"存款：{state['resources'].get('元', 0)} 元 | 灵感：{stats.get('灵感', 0)} | 精力：{stats.get('精力', 0)} | 心情：{stats.get('心情', 0)}\n"
+        f"好感度：{aff or '无'}\n"
+        f"道具：{state['inventory']}\n"
+        f"笔记：{state['notes']}\n"
+        f"游玩方向：{state['meta']['direction']} | 时间线绑定：{state['meta']['timeline_binding']}"
+    )
+
+
 def _douluo_summary(state: dict) -> str:
     c = state["character"]
     rings = "；".join(
@@ -120,6 +138,8 @@ def state_summary(state: dict, world: dict | None = None) -> str:
         return _douluo_summary(state)
     if s == "wanwusheng":
         return _wanwusheng_summary(state)
+    if s == "gebi":
+        return _gebi_summary(state)
     return _generic_summary(state, world)
 
 

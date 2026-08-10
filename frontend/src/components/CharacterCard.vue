@@ -47,7 +47,7 @@ const genericRows = computed(() => {
   }
   const ch = props.archive?.character || {}
   return Object.entries(ch)
-    .filter(([, v]) => v !== undefined && v !== null && v !== '')
+    .filter(([, v]) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && v.length === 0))
     .map(([k, v]) => ({
       label: labels[k] || k,
       value: Array.isArray(v) ? v.join('、') : String(v),

@@ -168,7 +168,8 @@ def validate_delta(delta: dict, state: dict, world=None) -> dict:
         spec = stats_spec.get(k, {})
         ms = spec.get("max_step")
         if ms is not None:
-            inc = max(-int(ms), min(int(ms), inc))
+            ms = _clamp_int(ms, floor=0)
+            inc = max(-ms, min(ms, inc))
         cur = state["stats"][k]
         lo = spec.get("min", -10**9)
         hi = spec.get("max", 10**9)
@@ -183,11 +184,19 @@ def validate_delta(delta: dict, state: dict, world=None) -> dict:
             target = _clamp_int(out[lf])
             cur = state["character"].get(lf, 0)
             char_spec = t.get("character", {}).get(lf)
-            ms = char_spec.get("max_step", 2) if isinstance(char_spec, dict) else 2
-            d = max(-int(ms), min(int(ms), target - cur))
+            ms = _clamp_int(char_spec.get("max_step", 2), floor=0) if isinstance(char_spec, dict) else 2
+            d = max(-ms, min(ms, target - cur))
             ff = char_spec.get("floor_from") if isinstance(char_spec, dict) else None
             floor = _clamp_int(state["character"].get(ff, 0)) if ff else 0
             out[lf] = max(floor, cur + d)
+            # 等级字段上下限钳制（如心动值 0-100），douluo/万物生无 min/max 时为无操作
+            if isinstance(char_spec, dict):
+                lo = char_spec.get("min")
+                if lo is not None:
+                    out[lf] = max(_clamp_int(lo), out[lf])
+                hi = char_spec.get("max")
+                if hi is not None:
+                    out[lf] = min(_clamp_int(hi), out[lf])
         else:
             out.pop(lf, None)
     # 魂兽大陆旧键 soul_level 只在命中 character 的等级字段上生效，否则丢弃
@@ -229,10 +238,10 @@ def validate_delta(delta: dict, state: dict, world=None) -> dict:
     else:
         out.pop("soul_ring_add", None)
 
-    out["inventory_add"] = [str(x) for x in delta.get("inventory_add", []) if x]
-    out["inventory_remove"] = [str(x) for x in delta.get("inventory_remove", []) if x]
-    out["notes_add"] = [str(x) for x in delta.get("notes_add", []) if x]
-    out["location"] = str(delta.get("location", state["location"]["place"]))
-    out["date"] = str(delta.get("date", state["location"]["date"]))
-    out["month_delta"] = _clamp_int(delta.get("month_delta"), floor=0, ceil=24)
+    out["inventory_add"] = [str(x) for x in (out.get("inventory_add") or []) if x]
+    out["inventory_remove"] = [str(x) for x in (out.get("inventory_remove") or []) if x]
+    out["notes_add"] = [str(x) for x in (out.get("notes_add") or []) if x]
+    out["location"] = str(out.get("location") or state["location"]["place"])
+    out["date"] = str(out.get("date") or state["location"]["date"])
+    out["month_delta"] = _clamp_int(out.get("month_delta"), floor=0, ceil=24)
     return out
