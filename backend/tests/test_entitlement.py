@@ -8,6 +8,7 @@
 TestClient + monkeypatch 把两次 LLM 调用替换为固定返回，不触网、不耗额度。
 """
 import json
+import re
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -132,7 +133,40 @@ def test_verify_invalid_code(client):
 def test_verify_future_code_rejected_today(client):
     ok, _, err = main._verify_code(_code(1))   # 明天的码今天不能激活
     assert ok is False
-    assert err and "当天" in err
+    assert err and "激活码错误或已过期" in err
+
+
+def test_wrong_date_error_does_not_leak_code_date(client):
+    """非当天激活的提示不得泄露码对应的日期（隐私）：只说"码不对"。"""
+    ok, _, err = main._verify_code(_code(1))   # 明天的码今天不能激活
+    assert ok is False
+    assert err
+    assert not re.search(r"\d+月\d+号", err)   # 不告诉玩家这个码是哪天的
+    assert "今天" not in err
+
+
+def test_today_follows_beijing_not_utc(monkeypatch, tmp_path):
+    """服务器跑 UTC 时，北京 0:00-8:00 已进入新的一天：'今天'必须按北京墙钟算。
+
+    同一时刻 UTC 仍停在 8/10、北京已是 8/11 —— 旧逻辑用 datetime.now()（UTC）会把
+    8/11 的码拒成"今天 8/10"；改用 _cn_now() 后 8/11 的码应能正常激活。
+    """
+    monkeypatch.setattr(sm, "SAVES_DIR", tmp_path)
+    monkeypatch.setattr(sm, "ACTIVATIONS_PATH", tmp_path / "activations.json")
+    monkeypatch.setattr(activation_codes, "CODES_PATH", tmp_path / "activation_codes.json")
+    activation_codes.save_codes({"08-10": "CN-1010-CODE", "08-11": "CN-1111-CODE"})
+    # 服务器系统时刻（UTC）= 2026-08-10 16:30；同一时刻北京 = 2026-08-11 00:30
+    bj_now = datetime(2026, 8, 11, 0, 30)
+    monkeypatch.setattr(main, "_cn_now", lambda: bj_now)
+
+    ok, until, _ = main._verify_code("CN-1111-CODE")
+    assert ok is True
+    assert until is not None
+    exp_day = (datetime(2026, 8, 11) + timedelta(days=main.SUB_DAYS)).strftime("%Y-%m-%d")
+    assert until.startswith(exp_day)   # 到期日从北京"今天"算起
+
+    ok2, _, _ = main._verify_code("CN-1010-CODE")
+    assert ok2 is False
 
 
 def test_verify_past_code_rejected(client):
@@ -201,7 +235,8 @@ def test_activate_invalid_code_400(client):
 def test_activate_future_code_rejected_400(client):
     r = client.post("/api/activate", json={"code": _code(1), "client_id": "dev"})
     assert r.status_code == 400
-    assert "当天" in r.json()["detail"]
+    assert "激活码错误或已过期" in r.json()["detail"]
+    assert not re.search(r"\d+月\d+号", r.json()["detail"])   # 不泄露码的日期
 
 
 def test_activate_past_code_rejected_400(client):

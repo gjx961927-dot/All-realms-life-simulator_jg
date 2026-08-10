@@ -8,7 +8,7 @@ import threading
 import time
 import uuid
 from copy import deepcopy
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -115,12 +115,23 @@ def _client_rec(acts: dict, cid: str) -> dict:
     return rec if isinstance(rec, dict) else {}
 
 
+# 中国时区（UTC+8）。服务器可能跑在 UTC：码的"今天"、订阅到期比较必须以玩家所在的
+# 中国时区墙钟为准，否则北京 0:00-8:00 之间会把"今天"错认成前一天（如北京 8/11
+# 凌晨仍显示 8/10）。返回 naive（剥掉 tzinfo），与存量 naive iso 字符串可直接比较。
+_CN_TZ = timezone(timedelta(hours=8))
+
+
+def _cn_now() -> datetime:
+    """当前中国时区（UTC+8）墙钟时刻，naive。"""
+    return datetime.now(_CN_TZ).replace(tzinfo=None)
+
+
 def _verify_code(code: str) -> tuple[bool, str | None, str | None]:
     """校验码池中的激活码：返回 (是否可用, paid_until iso, 错误提示)。
 
     码池规则：一个码对应一年中的一个日子（MM-DD），每年循环使用。只有"今天恰好
     是那个日子"才能激活；激活后从今天起 _SUB_DAYS 天有效（到期日 23:59:59）。
-    "今天"来自服务器系统时间（datetime.now()），每年同一天用同一个码，无需重新生成。
+    "今天"以中国时区（UTC+8）为准（_cn_now()），每年同一天用同一个码，无需重新生成。
     """
     day = activation_codes.find_day_by_code(code)
     if day is None:
@@ -131,9 +142,10 @@ def _verify_code(code: str) -> tuple[bool, str | None, str | None]:
         return False, None, "激活码无效。请核对后重试，或联系站长补发。"
     if not (1 <= mm <= 12 and 1 <= dd <= 31):
         return False, None, "激活码无效。请核对后重试，或联系站长补发。"
-    today = datetime.now().date()
+    today = _cn_now().date()
     if (today.month, today.day) != (mm, dd):
-        return False, None, f"这个码是 {mm}月{dd}号 的码，只有当天（{mm}月{dd}号）能激活。今天是 {today.month}月{today.day}号，请领今天的码。"
+        # 只提示"码不对"，不透露这个码对应哪一天——避免激活码隐私泄漏。
+        return False, None, "激活码错误或已过期，请核对后重试。"
     until = (datetime.combine(today + timedelta(days=SUB_DAYS), datetime.min.time())
              + timedelta(days=1) - timedelta(seconds=1))
     return True, until.isoformat(), None
@@ -155,7 +167,7 @@ def _paid_status(rec: dict, code: str | None = None) -> tuple[bool, str | None]:
     cur = rec.get("paid_until")
     if cur and isinstance(cur, str):
         try:
-            if datetime.fromisoformat(cur) >= datetime.now():
+            if datetime.fromisoformat(cur) >= _cn_now():
                 return True, cur
         except ValueError:
             pass
@@ -484,7 +496,7 @@ def new_game(req: NewGameRequest):
     session_id = req.session_id or uuid.uuid4().hex[:12]
     archive = req.archive
     archive["session_id"] = session_id
-    archive["created_at"] = datetime.now().isoformat()
+    archive["created_at"] = _cn_now().isoformat()
     state = default_state(archive, world)
     sm.save_state(session_id, state, [])
     sm.save_turns(session_id, [], [])
