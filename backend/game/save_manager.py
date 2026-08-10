@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -24,10 +25,17 @@ def load_activations() -> dict:
 
 
 def save_activations(acts: dict) -> None:
-    """写回订阅登记表。"""
+    """写回订阅登记表（原子写：先写临时文件再 os.replace 替换）。
+
+    登记表承载订阅到期日与已用码，若中断写进半截 JSON，load_activations 会
+    把它当空表——所有订阅被打回未激活、已用码重新可兑。原子替换保证任何时刻
+    读者要么看到旧表要么看到完整新表，不会读到半截内容。
+    """
     ACTIVATIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    ACTIVATIONS_PATH.write_text(
+    tmp = ACTIVATIONS_PATH.with_name(ACTIVATIONS_PATH.name + ".tmp")
+    tmp.write_text(
         json.dumps(acts, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, ACTIVATIONS_PATH)
 
 
 def session_dir(session_id: str) -> Path:

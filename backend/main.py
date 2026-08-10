@@ -114,21 +114,47 @@ def _load_activation_codes() -> set[str]:
 # 不锁整个回合流——只锁登记表本身的写操作（毫秒级），不会串行化 LLM 生成。
 _GATE_LOCK = threading.Lock()
 # 登记表内部键：客户端 client_id 不得占用，防止攻击者以保留键作 client_id 覆盖已用码等内部状态
-_RESERVED_KEYS = frozenset({"_used_codes"})
+_RESERVED_KEYS = frozenset({"_used_codes", "_tokens"})
+
+
+def _norm_cid(cid: str | None) -> str:
+    """归一化 client_id：统一去首尾空白，避免同一设备因空白差异产生不同记录键。"""
+    return (cid or "").strip()
+
+
+def _tokens_map(acts: dict) -> dict:
+    """取凭证权威表（_tokens）；结构异常（非 dict）时按空表处理，防 500。"""
+    t = acts.get("_tokens")
+    return t if isinstance(t, dict) else {}
 
 
 def _client_rec(acts: dict, cid: str) -> dict:
     """取一个客户端的登记记录。内部键 / 非 dict 记录一律按空处理（防 500 与覆盖内部键）。"""
+    cid = _norm_cid(cid)
     if cid in _RESERVED_KEYS:
         return {}
     rec = acts.get(cid, {})
     return rec if isinstance(rec, dict) else {}
 
 
-def _paid_status(rec: dict) -> tuple[bool, str | None]:
-    """返回 (是否在激活期内, paid_until iso)。过期按未激活处理。"""
+def _new_token() -> str:
+    """生成订阅凭证：32 位大写十六进制。换设备/换浏览器时凭它恢复订阅（跨设备同一到期日）。"""
+    return uuid.uuid4().hex.upper()
+
+
+def _paid_status(rec: dict, acts: dict | None = None) -> tuple[bool, str | None]:
+    """返回 (是否在激活期内, paid_until iso)。过期按未激活处理。
+
+    订阅凭证是到期日的唯一权威：客户端绑了凭证时以 _tokens 里的记录为准，
+    这样同一凭证在任意设备恢复都拿到最新到期日（任一设备续费，其他设备也同步）。
+    """
     cur = rec.get("paid_until")
-    if cur:
+    tok = rec.get("subscription_token")
+    if tok and acts is not None:
+        t = _tokens_map(acts).get(tok)
+        if isinstance(t, dict) and t.get("paid_until"):
+            cur = t["paid_until"]
+    if cur and isinstance(cur, str):
         try:
             if datetime.fromisoformat(cur) >= datetime.now():
                 return True, cur
@@ -139,8 +165,9 @@ def _paid_status(rec: dict) -> tuple[bool, str | None]:
 
 def _gate_for(client_id: str | None) -> None:
     """订阅门禁：激活期内放行；否则免费试玩回合用尽则 403。client_id 来自浏览器 localStorage。"""
-    rec = _client_rec(sm.load_activations(), client_id or "")
-    if _paid_status(rec)[0]:
+    acts = sm.load_activations()
+    rec = _client_rec(acts, client_id or "")
+    if _paid_status(rec, acts)[0]:
         return
     used = int(rec.get("trial_used", 0))
     if used >= FREE_TRIAL_TURNS:
@@ -151,13 +178,13 @@ def _bump_trial(client_id: str | None) -> None:
     """未激活玩家每完成一个回合记一次免费试玩；激活期内不计数。回合失败时不会调用。"""
     if FREE_TRIAL_TURNS <= 0:
         return
-    cid = client_id or ""
+    cid = _norm_cid(client_id)
     if cid in _RESERVED_KEYS:
         return  # 保留键不写登记表，避免覆盖内部状态
     with _GATE_LOCK:
         acts = sm.load_activations()
         rec = _client_rec(acts, cid)
-        if _paid_status(rec)[0]:
+        if _paid_status(rec, acts)[0]:
             return
         rec["trial_used"] = int(rec.get("trial_used", 0)) + 1
         acts[cid] = rec
@@ -210,6 +237,11 @@ class ActivateRequest(BaseModel):
 
 
 class EntitlementRequest(BaseModel):
+    client_id: str | None = None
+
+
+class RestoreRequest(BaseModel):
+    token: str            # 订阅凭证（换设备恢复用）
     client_id: str | None = None
 
 
@@ -425,7 +457,8 @@ def activate(req: ActivateRequest):
         raise HTTPException(400, "请输入激活码")
     with _GATE_LOCK:  # 锁住"校验→标记已用→落账"，防止两个并发请求重复兑换同一码
         acts = sm.load_activations()
-        used = set(acts.get("_used_codes", []))
+        used_raw = acts.get("_used_codes", [])
+        used = set(used_raw) if isinstance(used_raw, list) else set()
         if code not in _load_activation_codes():
             raise HTTPException(400, "激活码无效。请在爱发电订阅页购买 1元/月 订阅后领取激活码。")
         if code in used:
@@ -434,7 +467,7 @@ def activate(req: ActivateRequest):
         acts["_used_codes"] = sorted(used)
         # 顺延：仍在激活期内则叠加天数，否则从今天起算
         base = datetime.now()
-        paid, cur = _paid_status(_client_rec(acts, cid))
+        paid, cur = _paid_status(_client_rec(acts, cid), acts)
         if paid and cur:
             try:
                 base = datetime.fromisoformat(cur)
@@ -442,18 +475,77 @@ def activate(req: ActivateRequest):
                 pass
         paid_until = (base + timedelta(days=ACTIVATION_DAYS)).isoformat()
         rec = _client_rec(acts, cid)
+        tok = rec.get("subscription_token")
+        if not tok:
+            tok = _new_token()  # 首个激活码生成订阅凭证，续费沿用同一凭证
+            rec["subscription_token"] = tok
+        # 凭证记录 = 到期日唯一权威，跨设备共享；设备记录镜像同一到期日
+        if not isinstance(acts.get("_tokens"), dict):
+            acts["_tokens"] = {}
+        acts["_tokens"][tok] = {"paid_until": paid_until}
         rec["paid_until"] = paid_until
         rec.pop("trial_used", None)  # 已订阅不再计试玩
         acts[cid] = rec
         sm.save_activations(acts)
-    return {"paid": True, "paid_until": paid_until, "activation_days": ACTIVATION_DAYS}
+    return {"paid": True, "paid_until": paid_until, "activation_days": ACTIVATION_DAYS,
+            "subscription_token": rec.get("subscription_token")}
+
+
+@app.post("/api/restore")
+def restore(req: RestoreRequest):
+    """换设备恢复订阅：输入订阅凭证，把其到期日绑定到当前设备。
+
+    凭证记录（_tokens）是到期日的唯一权威，因此"换设备"始终拿到该凭证最新
+    的到期日（任一设备续费，其余设备恢复时同步）。旧设备保留原订阅不受影响。
+    若本设备已绑一个仍在期且到期日不短于所输凭证的订阅，则保留本设备现有
+    绑定——避免把已购的更长订阅"降级"成更短的凭证，导致剩余时长被卡死。
+    """
+    cid = _norm_cid(req.client_id)
+    tok = "".join(ch for ch in (req.token or "").upper() if ch in "0123456789ABCDEF")
+    if not cid or cid in _RESERVED_KEYS:
+        raise HTTPException(400, "无效的设备标识")
+    if not tok:
+        raise HTTPException(400, "请输入订阅凭证")
+    with _GATE_LOCK:
+        acts = sm.load_activations()
+        t = _tokens_map(acts).get(tok)
+        if not isinstance(t, dict) or not t.get("paid_until"):
+            raise HTTPException(400, "订阅凭证无效。请核对后重试，或联系站长补发。")
+        paid_until = t["paid_until"]
+        try:
+            expired = datetime.fromisoformat(paid_until) < datetime.now()
+        except (ValueError, TypeError):
+            expired = True
+        if expired:
+            raise HTTPException(400, "该订阅凭证已过期，请重新订阅。")
+        rec = _client_rec(acts, cid)
+        # 防降级：本设备已绑有效凭证且到期日不早于所输凭证 → 保留现有绑定
+        if rec.get("subscription_token"):
+            cur_paid, cur_until = _paid_status(rec, acts)
+            if cur_paid and cur_until and cur_until >= paid_until:
+                rec.pop("trial_used", None)
+                acts[cid] = rec
+                sm.save_activations(acts)
+                return {"paid": True, "paid_until": cur_until,
+                        "subscription_token": rec["subscription_token"]}
+        rec["paid_until"] = paid_until
+        rec["subscription_token"] = tok
+        rec.pop("trial_used", None)  # 恢复订阅后不再计试玩
+        acts[cid] = rec
+        sm.save_activations(acts)
+    return {"paid": True, "paid_until": paid_until, "subscription_token": tok}
 
 
 @app.post("/api/entitlement")
 def entitlement(req: EntitlementRequest):
-    """查询当前订阅/试玩状态（Home 页展示 + 激活弹窗用）。"""
-    rec = _client_rec(sm.load_activations(), req.client_id or "")
-    paid, cur = _paid_status(rec)
+    """查询当前订阅/试玩状态（Home 页展示 + 激活弹窗用）。
+
+    不返回订阅凭证：凭证是换设备恢复的"信任物"，只有激活/恢复接口在其响应中
+    给出（前端保存到本机），避免任何人只要知道 client_id 就能从查询接口盗走凭证。
+    """
+    acts = sm.load_activations()
+    rec = _client_rec(acts, _norm_cid(req.client_id))
+    paid, cur = _paid_status(rec, acts)
     return {
         "paid": paid,
         "paid_until": cur,

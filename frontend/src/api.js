@@ -71,6 +71,29 @@ export async function postSse(url, body, handlers, timeoutMs = 90000) {
   }
 }
 
+// 普通 JSON 请求（激活/恢复/查询）：带超时与 abort，避免后端不可达时把用户
+// 卡在"处理中"状态无限等待。
+async function postJson(url, body, timeoutMs = 15000) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    let resp
+    try {
+      resp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      })
+    } catch {
+      throw new Error('请求超时或网络中断，请重试')
+    }
+    return await parseJson(resp)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export const api = {
   health: () => fetch('/api/health').then(parseJson),
   saves: () => fetch('/api/saves').then(parseJson),
@@ -84,8 +107,7 @@ export const api = {
     fetch('/api/load', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ savepoint_id }) }).then(parseJson),
   del: (session_id) =>
     fetch('/api/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id }) }).then(parseJson),
-  activate: ({ code, client_id }) =>
-    fetch('/api/activate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, client_id }) }).then(parseJson),
-  entitlement: ({ client_id }) =>
-    fetch('/api/entitlement', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ client_id }) }).then(parseJson),
+  activate: ({ code, client_id }) => postJson('/api/activate', { code, client_id }),
+  entitlement: ({ client_id }) => postJson('/api/entitlement', { client_id }),
+  restore: ({ token, client_id }) => postJson('/api/restore', { token, client_id }),
 }

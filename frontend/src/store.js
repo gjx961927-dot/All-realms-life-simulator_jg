@@ -48,23 +48,35 @@ export const ui = reactive({
 })
 
 // ── 订阅 / 免费试玩 ─────────────────────────────
-// 浏览器身份：localStorage 持久化，服务端按此判定订阅激活状态
+// 浏览器身份：localStorage 持久化，服务端按此判定订阅激活状态。
+// 用 crypto.randomUUID 生成（高熵，降低被猜中顶号的风险）；非安全上下文回落 Math.random。
 export function clientId() {
   let id = localStorage.getItem('douluo_client_id')
   if (!id) {
-    id = 'c' + Math.random().toString(36).slice(2, 12)
+    id = 'c' + (crypto?.randomUUID
+      ? crypto.randomUUID().replace(/-/g, '')
+      : Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2))
     localStorage.setItem('douluo_client_id', id)
   }
   return id
 }
 
 export const entitlement = reactive({
-  paid: false,        // 是否在激活期内
-  paidUntil: '',      // 订阅到期日（iso）
-  trialUsed: 0,       // 已消耗免费试玩回合
-  trialLimit: 5,      // 免费试玩总回合（后端下发的实际值）
+  paid: false,            // 是否在激活期内
+  paidUntil: '',          // 订阅到期日（iso）
+  trialUsed: 0,           // 已消耗免费试玩回合
+  trialLimit: 5,          // 免费试玩总回合（后端下发的实际值）
+  subscriptionToken: '',  // 订阅凭证（换设备/换浏览器恢复订阅用）
   loading: false,
 })
+
+// 凭证只在激活/恢复接口的响应里下发，前端保存到本机 localStorage 供展示。
+// 查询接口不返回凭证，避免 client_id 泄露导致凭证被盗。
+export function setSubscriptionToken(tok) {
+  entitlement.subscriptionToken = tok || ''
+  if (tok) localStorage.setItem('douluo_sub_token', tok)
+  else localStorage.removeItem('douluo_sub_token')
+}
 
 export async function refreshEntitlement() {
   entitlement.loading = true
@@ -74,6 +86,7 @@ export async function refreshEntitlement() {
     entitlement.paidUntil = d.paid_until || ''
     entitlement.trialUsed = d.trial_used || 0
     entitlement.trialLimit = d.trial_limit
+    entitlement.subscriptionToken = localStorage.getItem('douluo_sub_token') || ''
   } catch { /* 后端未启动等场景静默 */ } finally { entitlement.loading = false }
 }
 
@@ -82,6 +95,12 @@ export function fmtDate(iso) {
   const d = new Date(iso)
   if (isNaN(d)) return ''
   return d.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' })
+}
+
+// 订阅凭证显示格式：每 4 位一组用连字符分隔（ABC4-DEF1-…），恢复时后端会自动忽略分隔符
+export function fmtToken(tok) {
+  if (!tok) return ''
+  return String(tok).replace(/(.{4})/g, '$1-').replace(/-$/, '')
 }
 
 // 门禁 403 的提示是否来自订阅/试玩（是则前端应弹出激活面板而非普通 alert）
