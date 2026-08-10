@@ -1,9 +1,0 @@
-# 订阅激活码源文件（复制本文件为 activation_codes.txt 后填写）。
-# 每行一个激活码，# 开头的行为注释。改动无需重启：每次校验都实时读取。
-#
-# 生成方式示例（终端运行，一次生成 20 个）：
-#   python -c "import uuid; [print(str(uuid.uuid4()).upper()) for i in range(20)]"
-#
-# 在爱发电后台发布时，把生成的码逐个发给订阅者；一个码可激活 30 天（ACTIVATION_DAYS），可叠加续费。
-
-<put-your-codes-here-one-per-line>

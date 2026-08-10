@@ -10,10 +10,8 @@ venv/
 .pytest_cache/
 
 # ── 游戏存档数据（不提交） ──────
-# 存档、订阅登记表、真实激活码都在 data/ 下，一律不进仓库；
-# 仅保留一个"激活码文件格式示例"以便他人照格式填写。
+# 存档、订阅登记表都在 data/ 下，一律不进仓库。
 backend/data/*
-!backend/data/activation_codes.txt.example
 
 # ── Node ────────────────────────
 node_modules/

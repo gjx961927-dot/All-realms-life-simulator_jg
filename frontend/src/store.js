@@ -100,27 +100,33 @@ export const entitlement = reactive({
   paidUntil: '',          // 订阅到期日（iso）
   trialUsed: 0,           // 已消耗免费试玩回合
   trialLimit: 5,          // 免费试玩总回合（后端下发的实际值）
-  subscriptionToken: '',  // 订阅凭证（换设备/换浏览器恢复订阅用）
+  subscriptionCode: '',   // 无状态激活码（微信收款领到，内嵌到期日）
   loading: false,
 })
 
-// 凭证只在激活/恢复接口的响应里下发，前端保存到本机 localStorage 供展示。
-// 查询接口不返回凭证，避免 client_id 泄露导致凭证被盗。
-export function setSubscriptionToken(tok) {
-  entitlement.subscriptionToken = tok || ''
-  if (tok) localStorage.setItem('douluo_sub_token', tok)
-  else localStorage.removeItem('douluo_sub_token')
+// 激活码是"信任物"：内嵌到期日 + 防伪签名，任意设备输入同一码即同一到期日。
+// 前端把它存到本机 localStorage，随核心请求一起发送，后端无状态校验（不建库）。
+// 换设备 / 清浏览器缓存 = 在新设备重新输入同一个码即可恢复订阅。
+export function getSubscriptionCode() {
+  return localStorage.getItem('douluo_sub_code') || ''
+}
+
+export function setSubscriptionCode(code) {
+  const v = (code || '').trim()
+  entitlement.subscriptionCode = v
+  if (v) localStorage.setItem('douluo_sub_code', v)
+  else localStorage.removeItem('douluo_sub_code')
 }
 
 export async function refreshEntitlement() {
   entitlement.loading = true
   try {
-    const d = await api.entitlement({ client_id: clientId() })
+    const d = await api.entitlement({ client_id: clientId(), code: getSubscriptionCode() })
     entitlement.paid = !!d.paid
     entitlement.paidUntil = d.paid_until || ''
     entitlement.trialUsed = d.trial_used || 0
     entitlement.trialLimit = d.trial_limit
-    entitlement.subscriptionToken = localStorage.getItem('douluo_sub_token') || ''
+    entitlement.subscriptionCode = getSubscriptionCode()
   } catch { /* 后端未启动等场景静默 */ } finally { entitlement.loading = false }
 }
 
@@ -129,12 +135,6 @@ export function fmtDate(iso) {
   const d = new Date(iso)
   if (isNaN(d)) return ''
   return d.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' })
-}
-
-// 订阅凭证显示格式：每 4 位一组用连字符分隔（ABC4-DEF1-…），恢复时后端会自动忽略分隔符
-export function fmtToken(tok) {
-  if (!tok) return ''
-  return String(tok).replace(/(.{4})/g, '$1-').replace(/-$/, '')
 }
 
 // 门禁 403 的提示是否来自订阅/试玩（是则前端应弹出激活面板而非普通 alert）

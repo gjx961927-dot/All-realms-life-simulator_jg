@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import {
-  ui, game, draft, setGameState, clientId,
+  ui, game, draft, setGameState, clientId, getSubscriptionCode,
   refreshEntitlement, isGateError, worlds, selectWorld, loadWorlds,
 } from './store'
 import { postSse, api } from './api'
@@ -47,6 +47,7 @@ async function onCardConfirm() {
       api_key: draft.apiKey?.trim() || null,
       freedom: draft.freedom,
       client_id: clientId(),
+      code: getSubscriptionCode() || null,
     }, {
       onText: (t) => { game.narrative += t },
       onDelta: (d) => {

@@ -106,7 +106,7 @@ async function postForm(url, formData, timeoutMs = 180000) {
   }
 }
 
-// 普通 JSON 请求（激活/恢复/查询）：带超时与 abort，避免后端不可达时把用户
+// 普通 JSON 请求（激活/查询）：带超时与 abort，避免后端不可达时把用户
 // 卡在"处理中"状态无限等待。
 async function postJson(url, body, timeoutMs = 15000) {
   const controller = new AbortController()
@@ -143,8 +143,7 @@ export const api = {
   del: (session_id) =>
     fetch('/api/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id }) }).then(parseJson),
   activate: ({ code, client_id }) => postJson('/api/activate', { code, client_id }),
-  entitlement: ({ client_id }) => postJson('/api/entitlement', { client_id }),
-  restore: ({ token, client_id }) => postJson('/api/restore', { token, client_id }),
+  entitlement: ({ client_id, code }) => postJson('/api/entitlement', { client_id, code }),
   // 世界系统
   worlds: (client_id) => getJson(`/api/worlds?client_id=${encodeURIComponent(client_id || '')}`),
   buildWorld: (formData) => postForm('/api/worlds/build', formData, 180000),

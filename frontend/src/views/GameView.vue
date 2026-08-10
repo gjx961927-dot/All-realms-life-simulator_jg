@@ -1,5 +1,5 @@
 <script setup>
-import { game, ui, draft, commitTurn, clientId, isGateError, worldName } from '../store'
+import { game, ui, draft, commitTurn, clientId, getSubscriptionCode, isGateError, worldName } from '../store'
 import { postSse, api } from '../api'
 import { renderMd } from '../md'
 import NarrativeStream from '../components/NarrativeStream.vue'
@@ -46,6 +46,7 @@ function submit(action) {
     api_key: draft.apiKey?.trim() || null,
     freedom: draft.freedom,
     client_id: clientId(),
+    code: getSubscriptionCode() || null,
   }, {
     onText: (t) => { game.narrative += t },
     onDelta: (d) => {

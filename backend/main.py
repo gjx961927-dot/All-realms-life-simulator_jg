@@ -1,6 +1,8 @@
 """《万界人生模拟器》后端 — FastAPI 入口。"""
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import shutil
@@ -12,7 +14,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -56,9 +58,20 @@ FREEDOM_TIERS = {
 }
 DEFAULT_FREEDOM = 3
 
-# 订阅门禁（爱发电兑换码）：
-ACTIVATION_DAYS = int(os.getenv("ACTIVATION_DAYS", "30"))    # 一个兑换码激活的天数（默认 30 = 1元/月）
+# 订阅门禁（微信收款 · 无状态激活码）：
+# 码格式 YYYYMMDD-XXXX：前半为到期日期（到期即作废，天然支持按到期日续费），
+# 后半为防伪签名 = SHA256(到期日期 + SECRET_KEY) 的前 4 位大写。
+# 完全无状态：不建库、不登记已用码，到期日与签名都内嵌在码里；验证只在后端做，
+# SECRET_KEY 永不发给前端。同一码可在任意设备使用（码即"信任物"，多端共享）——
+# 换设备 / 清浏览器缓存 = 在新设备重新输入同一个码即可恢复订阅。
+SECRET_KEY = os.getenv("SECRET_KEY", "MySuperSecretSimulatorKey_123")  # 生产务必在 .env 覆盖为强随机串
 FREE_TRIAL_TURNS = int(os.getenv("FREE_TRIAL_TURNS", "5"))   # 未激活可免费试玩的回合数（0 = 纯付费）
+
+# 激活接口限流：单 IP 每窗口最多 _ACTIVATE_LIMIT 次尝试，防暴力穷举签名
+_ACTIVATE_WINDOW = 900      # 15 分钟
+_ACTIVATE_LIMIT = 5
+_activate_history: dict[str, list[float]] = {}
+_ACTIVATE_LOCK = threading.Lock()
 
 
 def _freedom_tier(freedom) -> dict:
@@ -92,33 +105,10 @@ def _friendly_err(e: Exception) -> str:
     return f"DeepSeek 调用失败：{e}"
 
 
-# ── 订阅门禁（爱发电兑换码）────────────────────────────────
-def _codes_path() -> Path:
-    """激活码源文件：data/activation_codes.txt（每行一个，# 注释）。real codes 不入库。"""
-    return sm.ACTIVATIONS_PATH.parent / "activation_codes.txt"
-
-
-def _load_activation_codes() -> set[str]:
-    """合法激活码 = 环境变量 ACTIVATION_CODES（逗号分隔）+ 码源文件中的每行。"""
-    codes: set[str] = set()
-    for c in os.getenv("ACTIVATION_CODES", "").split(","):
-        c = c.strip()
-        if c:
-            codes.add(c)
-    p = _codes_path()
-    if p.exists():
-        for line in p.read_text(encoding="utf-8").splitlines():
-            c = line.strip()
-            if c and not c.startswith("#"):
-                codes.add(c)
-    return codes
-
-
-# 登记表读改写加锁：trial_used 与 used_codes 是读-改-写，锁防止并发请求互相覆盖 / 重复兑换同一码。
+# ── 订阅门禁（微信收款 · 无状态激活码）────────────────────
+# 登记表读改写加锁：trial_used 是读-改-写，锁防止并发请求互相覆盖。
 # 不锁整个回合流——只锁登记表本身的写操作（毫秒级），不会串行化 LLM 生成。
 _GATE_LOCK = threading.Lock()
-# 登记表内部键：客户端 client_id 不得占用，防止攻击者以保留键作 client_id 覆盖已用码等内部状态
-_RESERVED_KEYS = frozenset({"_used_codes", "_tokens"})
 
 
 def _norm_cid(cid: str | None) -> str:
@@ -126,38 +116,58 @@ def _norm_cid(cid: str | None) -> str:
     return (cid or "").strip()
 
 
-def _tokens_map(acts: dict) -> dict:
-    """取凭证权威表（_tokens）；结构异常（非 dict）时按空表处理，防 500。"""
-    t = acts.get("_tokens")
-    return t if isinstance(t, dict) else {}
-
-
 def _client_rec(acts: dict, cid: str) -> dict:
-    """取一个客户端的登记记录。内部键 / 非 dict 记录一律按空处理（防 500 与覆盖内部键）。"""
+    """取一个客户端的登记记录（无则空）。非 dict 记录按空处理，防 500。"""
     cid = _norm_cid(cid)
-    if cid in _RESERVED_KEYS:
-        return {}
     rec = acts.get(cid, {})
     return rec if isinstance(rec, dict) else {}
 
 
-def _new_token() -> str:
-    """生成订阅凭证：32 位大写十六进制。换设备/换浏览器时凭它恢复订阅（跨设备同一到期日）。"""
-    return uuid.uuid4().hex.upper()
+def _code_signature(date_part: str) -> str:
+    """防伪签名 = SHA256(到期日期 + SECRET_KEY) 前 4 位大写（十六进制）。"""
+    return hashlib.sha256(f"{date_part}{SECRET_KEY}".encode()).hexdigest()[:4].upper()
 
 
-def _paid_status(rec: dict, acts: dict | None = None) -> tuple[bool, str | None]:
+def _parse_code(code: str) -> tuple[str, str]:
+    """规范化为 (YYYYMMDD, 签名)。忽略空白/连字符/大小写；非 8+4 位视为非法。"""
+    s = "".join(ch for ch in (code or "").upper() if ch in "0123456789ABCDEF")
+    if len(s) != 12:
+        return "", ""
+    return s[:8], s[8:]
+
+
+def _verify_code(code: str) -> tuple[bool, str | None]:
+    """无状态校验激活码：返回 (是否有效且在有效期内, paid_until iso)。"""
+    date_part, sig = _parse_code(code)
+    if not date_part:
+        return False, None
+    try:
+        expiry = datetime.strptime(date_part, "%Y%m%d").date()
+    except ValueError:
+        return False, None
+    if expiry < datetime.now().date():   # 到期日当天仍有效，次日作废
+        return False, None
+    if not hmac.compare_digest(_code_signature(date_part), sig):
+        return False, None
+    paid_until = (datetime.combine(expiry, datetime.min.time())
+                  + timedelta(days=1) - timedelta(seconds=1))  # 到期日 23:59:59
+    return True, paid_until.isoformat()
+
+
+def _paid_status(rec: dict, code: str | None = None) -> tuple[bool, str | None]:
     """返回 (是否在激活期内, paid_until iso)。过期按未激活处理。
 
-    订阅凭证是到期日的唯一权威：客户端绑了凭证时以 _tokens 里的记录为准，
-    这样同一凭证在任意设备恢复都拿到最新到期日（任一设备续费，其他设备也同步）。
+    两种来源都算有效订阅：
+    1. 无状态激活码（推荐）：code 内嵌到期日 + 签名，服务端零登记，任何设备
+       持同一码即同一到期日——码是到期日的唯一权威；
+    2. 登记表 paid_until 镜像（兼容旧数据/本机回显）：activate 成功时写一份，
+       供不带码的设备读取，非权威。
     """
+    if code:
+        ok, until = _verify_code(code)
+        if ok:
+            return True, until
     cur = rec.get("paid_until")
-    tok = rec.get("subscription_token")
-    if tok and acts is not None:
-        t = _tokens_map(acts).get(tok)
-        if isinstance(t, dict) and t.get("paid_until"):
-            cur = t["paid_until"]
     if cur and isinstance(cur, str):
         try:
             if datetime.fromisoformat(cur) >= datetime.now():
@@ -167,32 +177,41 @@ def _paid_status(rec: dict, acts: dict | None = None) -> tuple[bool, str | None]
     return False, None
 
 
-def _gate_for(client_id: str | None) -> None:
-    """订阅门禁：激活期内放行；否则免费试玩回合用尽则 403。client_id 来自浏览器 localStorage。"""
+def _gate_for(client_id: str | None, code: str | None = None) -> None:
+    """订阅门禁：持有效激活码或登记在激活期内 → 放行；否则免费试玩回合用尽 → 403。"""
     acts = sm.load_activations()
-    rec = _client_rec(acts, client_id or "")
-    if _paid_status(rec, acts)[0]:
+    rec = _client_rec(acts, _norm_cid(client_id))
+    if _paid_status(rec, code)[0]:
         return
     used = int(rec.get("trial_used", 0))
     if used >= FREE_TRIAL_TURNS:
-        raise HTTPException(403, "免费试玩已结束。1元/月订阅即可无限游玩——在爱发电订阅页购买后领取激活码，在此输入即可继续。")
+        raise HTTPException(403, "免费试玩已结束。1元/月订阅即可无限游玩——微信扫码支付后联系站长领取激活码，在此输入即可继续。")
 
 
-def _bump_trial(client_id: str | None) -> None:
+def _bump_trial(client_id: str | None, code: str | None = None) -> None:
     """未激活玩家每完成一个回合记一次免费试玩；激活期内不计数。回合失败时不会调用。"""
     if FREE_TRIAL_TURNS <= 0:
         return
     cid = _norm_cid(client_id)
-    if cid in _RESERVED_KEYS:
-        return  # 保留键不写登记表，避免覆盖内部状态
     with _GATE_LOCK:
         acts = sm.load_activations()
         rec = _client_rec(acts, cid)
-        if _paid_status(rec, acts)[0]:
+        if _paid_status(rec, code)[0]:
             return
         rec["trial_used"] = int(rec.get("trial_used", 0)) + 1
         acts[cid] = rec
         sm.save_activations(acts)
+
+
+def _check_activate_rate(ip: str) -> None:
+    """激活接口单 IP 限流：每窗口最多 _ACTIVATE_LIMIT 次尝试，防暴力穷举签名。"""
+    now = time.time()
+    with _ACTIVATE_LOCK:
+        hist = _activate_history.setdefault(ip, [])
+        hist[:] = [t for t in hist if now - t < _ACTIVATE_WINDOW]
+        if len(hist) >= _ACTIVATE_LIMIT:
+            raise HTTPException(429, "尝试过于频繁，请 15 分钟后再试。")
+        hist.append(now)
 
 
 # ── 世界系统（世界 = JSON 规格）──────────────────────────────
@@ -251,6 +270,7 @@ class NewGameRequest(BaseModel):
     api_key: str | None = None  # BYOK：玩家自带 DeepSeek Key，缺省回落服务端 key
     freedom: int = DEFAULT_FREEDOM  # 自由度档位 1-5，控制每回合叙述字数
     client_id: str | None = None  # 浏览器身份：订阅门禁按此判断激活状态
+    code: str | None = None  # 无状态激活码（微信收款领到，本机 localStorage 携带）
 
 
 class WorldDeleteRequest(BaseModel):
@@ -264,6 +284,7 @@ class ActRequest(BaseModel):
     api_key: str | None = None  # BYOK：同上
     freedom: int = DEFAULT_FREEDOM  # 同上
     client_id: str | None = None  # 浏览器身份：订阅门禁按此判断激活状态
+    code: str | None = None  # 无状态激活码（同 new-game）
 
 
 class SessionRequest(BaseModel):
@@ -271,17 +292,13 @@ class SessionRequest(BaseModel):
 
 
 class ActivateRequest(BaseModel):
-    code: str          # 爱发电兑换码
+    code: str          # 无状态激活码（YYYYMMDD-XXXX）
     client_id: str | None = None
 
 
 class EntitlementRequest(BaseModel):
     client_id: str | None = None
-
-
-class RestoreRequest(BaseModel):
-    token: str            # 订阅凭证（换设备恢复用）
-    client_id: str | None = None
+    code: str | None = None  # 本机保存的激活码，供无状态校验
 
 
 class LoadRequest(BaseModel):
@@ -378,7 +395,7 @@ def _load_session(session_id: str) -> dict:
 
 def _run_turn(session_id: str, player_action: str, opening: bool = False,
               api_key: str | None = None, freedom: int = DEFAULT_FREEDOM,
-              client_id: str | None = None):
+              client_id: str | None = None, code: str | None = None):
     """生成叙述 + 结算，应用状态，返回 SSE 生成器。
 
     叙述改为边生成边下发（真流式）：旧实现把叙述+结算两次 LLM 调用都放在
@@ -456,7 +473,7 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False,
         # 订阅门禁：未激活玩家完成一个回合记一次免费试玩（激活期内自动跳过）。
         # 试玩计次尽力而为：登记表写失败不应拖垮本回合，故吞掉异常。
         try:
-            _bump_trial(client_id)
+            _bump_trial(client_id, code)
         except Exception:
             pass
 
@@ -488,7 +505,7 @@ def list_saves():
 
 @app.post("/api/new-game")
 def new_game(req: NewGameRequest):
-    _gate_for(req.client_id)  # 订阅门禁：未激活且试玩用尽 → 403
+    _gate_for(req.client_id, req.code)  # 订阅门禁：未激活且试玩用尽 → 403
     world = _resolve_world(req.world_id, req.client_id)
     session_id = req.session_id or uuid.uuid4().hex[:12]
     archive = req.archive
@@ -499,129 +516,80 @@ def new_game(req: NewGameRequest):
     sm.save_turns(session_id, [], [])
     _SESSIONS[session_id] = _new_session(state, [], archive)
     gen = _run_turn(session_id, "", opening=True, api_key=req.api_key, freedom=req.freedom,
-                    client_id=req.client_id)
+                    client_id=req.client_id, code=req.code)
     return StreamingResponse(gen, media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.post("/api/act")
 def act(req: ActRequest):
-    _gate_for(req.client_id)  # 订阅门禁：未激活且试玩用尽 → 403
+    _gate_for(req.client_id, req.code)  # 订阅门禁：未激活且试玩用尽 → 403
     _load_session(req.session_id)  # 触发 404 检查
     gen = _run_turn(req.session_id, req.action, api_key=req.api_key, freedom=req.freedom,
-                    client_id=req.client_id)
+                    client_id=req.client_id, code=req.code)
     return StreamingResponse(gen, media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.post("/api/activate")
-def activate(req: ActivateRequest):
-    """用爱发电兑换码激活：加 ACTIVATION_DAYS 天（续费顺延），码单次有效。"""
-    cid = (req.client_id or "").strip()
-    code = req.code.strip()
+def activate(req: ActivateRequest, request: Request):
+    """输入无状态激活码 → 校验到期日 + 签名 → 通过即解锁。
+
+    与旧版（爱发电兑换码 + 订阅凭证）不同：不登记已用码、不生成凭证。码即凭证，
+    内嵌到期日，任何设备输入同一个码都得到同一到期日；到期后再输新码即顺延续费。
+    单 IP 限流（_check_activate_rate），防暴力穷举签名。
+    """
+    ip = request.client.host if request.client else ""
+    _check_activate_rate(ip)
+    cid = _norm_cid(req.client_id)
+    code = (req.code or "").strip()
     if not cid:
         raise HTTPException(400, "缺少设备标识，请刷新页面后重试")
-    if cid in _RESERVED_KEYS:
-        raise HTTPException(400, "无效的设备标识")
     if not code:
         raise HTTPException(400, "请输入激活码")
-    with _GATE_LOCK:  # 锁住"校验→标记已用→落账"，防止两个并发请求重复兑换同一码
-        acts = sm.load_activations()
-        used_raw = acts.get("_used_codes", [])
-        used = set(used_raw) if isinstance(used_raw, list) else set()
-        if code not in _load_activation_codes():
-            raise HTTPException(400, "激活码无效。请在爱发电订阅页购买 1元/月 订阅后领取激活码。")
-        if code in used:
-            raise HTTPException(400, "该激活码已被使用。请核对后重试，或联系站长补发。")
-        used.add(code)
-        acts["_used_codes"] = sorted(used)
-        # 顺延：仍在激活期内则叠加天数，否则从今天起算
-        base = datetime.now()
-        paid, cur = _paid_status(_client_rec(acts, cid), acts)
-        if paid and cur:
+    ok, until = _verify_code(code)
+    if not ok:
+        date_part, _ = _parse_code(code)
+        if date_part:
             try:
-                base = datetime.fromisoformat(cur)
+                if datetime.strptime(date_part, "%Y%m%d").date() < datetime.now().date():
+                    raise HTTPException(400, "激活码已过期。请重新微信扫码支付后，联系站长领取新激活码。")
             except ValueError:
                 pass
-        paid_until = (base + timedelta(days=ACTIVATION_DAYS)).isoformat()
+        raise HTTPException(400, "激活码无效。请核对后重试，或联系站长补发。")
+    # 顺延：本机已订阅且原到期日更晚 → 保留更晚者（防误输更短的码把订阅降级）
+    with _GATE_LOCK:
+        acts = sm.load_activations()
         rec = _client_rec(acts, cid)
-        tok = rec.get("subscription_token")
-        if not tok:
-            tok = _new_token()  # 首个激活码生成订阅凭证，续费沿用同一凭证
-            rec["subscription_token"] = tok
-        # 凭证记录 = 到期日唯一权威，跨设备共享；设备记录镜像同一到期日
-        if not isinstance(acts.get("_tokens"), dict):
-            acts["_tokens"] = {}
-        acts["_tokens"][tok] = {"paid_until": paid_until}
-        rec["paid_until"] = paid_until
+        paid, cur = _paid_status(rec)
+        if paid and cur:
+            try:
+                if datetime.fromisoformat(cur) > datetime.fromisoformat(until):
+                    until = cur
+            except (ValueError, TypeError):
+                pass
+        rec["paid_until"] = until  # 本机镜像，供不带码的设备读取；到期日权威仍是码本身
         rec.pop("trial_used", None)  # 已订阅不再计试玩
         acts[cid] = rec
         sm.save_activations(acts)
-    return {"paid": True, "paid_until": paid_until, "activation_days": ACTIVATION_DAYS,
-            "subscription_token": rec.get("subscription_token")}
-
-
-@app.post("/api/restore")
-def restore(req: RestoreRequest):
-    """换设备恢复订阅：输入订阅凭证，把其到期日绑定到当前设备。
-
-    凭证记录（_tokens）是到期日的唯一权威，因此"换设备"始终拿到该凭证最新
-    的到期日（任一设备续费，其余设备恢复时同步）。旧设备保留原订阅不受影响。
-    若本设备已绑一个仍在期且到期日不短于所输凭证的订阅，则保留本设备现有
-    绑定——避免把已购的更长订阅"降级"成更短的凭证，导致剩余时长被卡死。
-    """
-    cid = _norm_cid(req.client_id)
-    tok = "".join(ch for ch in (req.token or "").upper() if ch in "0123456789ABCDEF")
-    if not cid or cid in _RESERVED_KEYS:
-        raise HTTPException(400, "无效的设备标识")
-    if not tok:
-        raise HTTPException(400, "请输入订阅凭证")
-    with _GATE_LOCK:
-        acts = sm.load_activations()
-        t = _tokens_map(acts).get(tok)
-        if not isinstance(t, dict) or not t.get("paid_until"):
-            raise HTTPException(400, "订阅凭证无效。请核对后重试，或联系站长补发。")
-        paid_until = t["paid_until"]
-        try:
-            expired = datetime.fromisoformat(paid_until) < datetime.now()
-        except (ValueError, TypeError):
-            expired = True
-        if expired:
-            raise HTTPException(400, "该订阅凭证已过期，请重新订阅。")
-        rec = _client_rec(acts, cid)
-        # 防降级：本设备已绑有效凭证且到期日不早于所输凭证 → 保留现有绑定
-        if rec.get("subscription_token"):
-            cur_paid, cur_until = _paid_status(rec, acts)
-            if cur_paid and cur_until and cur_until >= paid_until:
-                rec.pop("trial_used", None)
-                acts[cid] = rec
-                sm.save_activations(acts)
-                return {"paid": True, "paid_until": cur_until,
-                        "subscription_token": rec["subscription_token"]}
-        rec["paid_until"] = paid_until
-        rec["subscription_token"] = tok
-        rec.pop("trial_used", None)  # 恢复订阅后不再计试玩
-        acts[cid] = rec
-        sm.save_activations(acts)
-    return {"paid": True, "paid_until": paid_until, "subscription_token": tok}
+    return {"paid": True, "paid_until": until, "code": code}
 
 
 @app.post("/api/entitlement")
 def entitlement(req: EntitlementRequest):
     """查询当前订阅/试玩状态（Home 页展示 + 激活弹窗用）。
 
-    不返回订阅凭证：凭证是换设备恢复的"信任物"，只有激活/恢复接口在其响应中
-    给出（前端保存到本机），避免任何人只要知道 client_id 就能从查询接口盗走凭证。
+    前端带上本机保存的激活码（body.code）来做无状态校验：码有效 → 订阅至
+    码内嵌的到期日。不带码时读登记表 paid_until 镜像（兼容旧数据）。
     """
     acts = sm.load_activations()
     rec = _client_rec(acts, _norm_cid(req.client_id))
-    paid, cur = _paid_status(rec, acts)
+    paid, cur = _paid_status(rec, req.code)
     return {
         "paid": paid,
         "paid_until": cur,
         "trial_used": int(rec.get("trial_used", 0)),
         "trial_limit": FREE_TRIAL_TURNS,
-        "activation_days": ACTIVATION_DAYS,
     }
 
 
