@@ -67,6 +67,34 @@ def _act(c, sid, action):
     return _delta_of(resp.text)
 
 
+def test_options_normalize_recommended():
+    """结算选项规范化：AI 标了推荐则保留；没标则默认第一个；空则兜底单个。"""
+    from main import _normalize_options
+
+    # AI 已标推荐 → 原样保留
+    out = _normalize_options([
+        {"label": "A", "text": "上前帮忙"},
+        {"label": "B", "text": "转身离开", "recommended": True},
+        {"label": "C", "text": "原地观察"},
+    ])
+    assert [o["recommended"] for o in out] == [False, True, False]
+
+    # 没标 → 默认第一个为系统推荐
+    out2 = _normalize_options([{"label": "A", "text": "x"}, {"label": "B", "text": "y"}])
+    assert out2[0]["recommended"] is True and out2[1]["recommended"] is False
+
+    # 空（自定义世界规则书偶发不产出选项）→ 兜底单个「继续前行」，仍带推荐
+    out3 = _normalize_options([])
+    assert out3 == [{"label": "A", "text": "继续前行", "recommended": True}]
+
+
+def test_options_normalize_missing_label():
+    """label 缺失按 ABCD 顺序补全。"""
+    from main import _normalize_options
+    out = _normalize_options([{"text": "a"}, {"text": "b"}])
+    assert [o["label"] for o in out] == ["A", "B"]
+
+
 def test_new_game_has_no_undo(client):
     d = _new_game(client)
     assert d["can_undo"] is False  # 开场回合不可撤销
@@ -126,8 +154,9 @@ def test_resume_returns_turns_and_can_undo(client):
     assert len(data["turns"]) == 2
     assert data["can_undo"] is True
     assert data["turns"][-1]["choice"] == "行动"
-    assert data["turns"][-1]["options"] == [{"label": "A", "text": "测试A"},
-                                            {"label": "B", "text": "测试B"}]
+    # 规范化后带 recommended 标记：AI 未标 → 默认第一个为系统推荐
+    assert data["turns"][-1]["options"] == [{"label": "A", "text": "测试A", "recommended": True},
+                                            {"label": "B", "text": "测试B", "recommended": False}]
 
 
 def test_cold_start_restores_turns_and_undo(client):

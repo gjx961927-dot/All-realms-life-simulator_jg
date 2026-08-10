@@ -1,4 +1,4 @@
-"""《魂兽大陆人生模拟器》后端 — FastAPI 入口。"""
+"""《万界人生模拟器》后端 — FastAPI 入口。"""
 from __future__ import annotations
 
 import json
@@ -31,7 +31,7 @@ from game.world_builder import _friendly_build_error, build_world as _call_build
 
 load_dotenv()
 
-app = FastAPI(title="魂兽大陆人生模拟器 API", version="0.1.0")
+app = FastAPI(title="万界人生模拟器 API", version="0.1.0")
 app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_credentials=True,
     allow_methods=["*"], allow_headers=["*"],
@@ -335,6 +335,33 @@ def _call_settle(messages: list[dict], api_key: str | None = None) -> dict:
     return {}
 
 
+def _normalize_options(raw) -> list[dict]:
+    """结算选项规范化：保证 label/text/recommended 三字段，且恰有一个系统推荐。
+
+    - AI 没给选项时兜底单个「继续前行」（自定义世界规则书偶发不产出选项）；
+    - label 缺失按 ABCD 顺序补；
+    - 若 AI 未标注 recommended（或标了多个），取第一个为系统推荐，保证恰一个。
+    """
+    opts = list(raw or [])
+    if not opts:
+        return [{"label": "A", "text": "继续前行", "recommended": True}]
+    out = []
+    for i, o in enumerate(opts):
+        if isinstance(o, dict):
+            label = str(o.get("label") or ("ABCD"[i % 4] if i < 4 else f"E{i + 1}"))
+            text = str(o.get("text") or "继续前行")
+            recommended = bool(o.get("recommended"))
+        else:
+            label = "ABCD"[i % 4]
+            text = str(o)
+            recommended = False
+        out.append({"label": label, "text": text, "recommended": recommended})
+    if sum(1 for o in out if o["recommended"]) != 1:
+        for j, o in enumerate(out):
+            o["recommended"] = (j == 0)
+    return out
+
+
 def _load_session(session_id: str) -> dict:
     if session_id in _SESSIONS:
         return _SESSIONS[session_id]
@@ -393,7 +420,7 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False,
             yield _sse("error", {"message": _friendly_err(e)})
             return
 
-        options = settle.get("options") or [{"label": "A", "text": "继续前行"}]
+        options = _normalize_options(settle.get("options"))
 
         # "后悔"快照：在 apply_delta 落账前保存上一回合的完整状态、历史与选项。
         # 开场回合没有"上一回合"，不可撤销，故跳过。

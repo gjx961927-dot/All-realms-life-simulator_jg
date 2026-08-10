@@ -188,6 +188,10 @@ def build_settle_messages(state: dict, history: list[str], narrative: str,
     msgs.extend(_history_messages(history))
     msgs.append({"role": "user", "content":
         f"刚才的叙述如下：\n{narrative}\n\n"
-        "请作为结算引擎输出本轮 JSON 结算（选项 + state_delta + notes + event）。"
-        "state_delta 必须与叙述一致，例如叙述中花了钱、提升了等级、改了地点、加了好感，都要如实反映。"})
+        "请作为结算引擎输出本轮 JSON 结算（options + state_delta + notes + event）。"
+        "选项要求：\n"
+        "- options 必须给出 3-4 个不同的行动选项，label 用 A/B/C/D，text 为完整的中文行动描述（带情绪/代价暗示）。\n"
+        "- 系统推荐：结合世界大纲/正典与玩家当前行为路径，判定其中最符合剧情走向的一个选项，"
+        "给该选项加 \"recommended\": true（有且仅有一个）。\n"
+        "- state_delta 必须与叙述一致，例如叙述中花了钱、提升了等级、改了地点、加了好感，都要如实反映。"})
     return msgs

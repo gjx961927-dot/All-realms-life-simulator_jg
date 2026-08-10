@@ -20,9 +20,13 @@ function onFreeSubmit() {
       <div v-if="game.options.length && game.turnDone" class="flex flex-wrap gap-2">
         <button v-for="opt in game.options" :key="opt.label"
           @click="emit('choose', opt.label)"
-          class="px-4 py-2 rounded-full border border-amber-700/70 text-sm text-amber-100
-                 hover:bg-amber-900/40 hover:border-amber-500 transition text-left">
+          class="px-4 py-2 rounded-full border text-sm text-amber-100 transition text-left"
+          :class="opt.recommended
+            ? 'border-amber-400/90 bg-amber-900/30 hover:bg-amber-900/50'
+            : 'border-amber-700/70 hover:bg-amber-900/40 hover:border-amber-500'">
           <span class="font-bold text-amber-400 mr-1">[{{ opt.label }}]</span>{{ opt.text }}
+          <span v-if="opt.recommended"
+            class="ml-2 text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500 text-stone-950 font-semibold align-middle">系统推荐</span>
         </button>
         <!-- 后悔：退回上一回合 -->
         <button v-if="game.canUndo" @click="emit('undo')"
