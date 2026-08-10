@@ -79,17 +79,17 @@ onMounted(async () => {
         </p>
       </div>
 
-      <!-- 官方世界 -->
+      <!-- 创作者已开发的世界 -->
       <section class="mb-10">
         <h2 class="text-lg font-semibold text-stone-300 mb-3 flex items-center gap-2">
-          ✦ 官方世界
+          ✦ 创作者已开发的世界
         </h2>
         <div v-if="worlds.builtin.length" class="grid gap-3 sm:grid-cols-2">
           <div v-for="w in worlds.builtin" :key="w.id"
             class="rounded-lg border border-amber-800/50 bg-stone-900/70 p-5 flex flex-col hover:border-amber-500/70 transition">
             <div class="flex items-center justify-between mb-1">
               <h3 class="text-xl font-bold text-amber-200">{{ w.name }}</h3>
-              <span class="text-[10px] px-2 py-0.5 rounded-full bg-amber-900/60 text-amber-300">官方</span>
+              <span class="text-[10px] px-2 py-0.5 rounded-full bg-amber-900/60 text-amber-300">创作者</span>
             </div>
             <p class="text-sm text-stone-400 flex-1 mb-4">{{ w.desc }}</p>
             <button @click="emit('newGame', w)"

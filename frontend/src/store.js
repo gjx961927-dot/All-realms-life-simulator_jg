@@ -50,7 +50,7 @@ export const ui = reactive({
 // ── 世界系统（平台化）─────────────────────────────
 export const SITE_NAME = '万界人生模拟器'
 
-// 世界广场数据：官方世界 + 我创建的世界（仅作者本人可见）。
+// 世界广场数据：创作者已开发的世界 + 我创建的世界（仅作者本人可见）。
 // world_summary = {id, name, desc, kind, owner, created_at, creation_schema, summary}
 export const worlds = reactive({
   builtin: [],

@@ -674,7 +674,7 @@ def delete(req: SessionRequest):
 # ── 世界系统：广场列表 / 上传小说建世界 / 删除自建世界 ────
 @app.get("/api/worlds")
 def list_worlds(client_id: str | None = None):
-    """世界广场：官方世界对所有人可见；自建世界仅作者本人可见。"""
+    """世界广场：创作者已开发的世界对所有人可见；自建世界仅作者本人可见。"""
     cid = _norm_cid(client_id)
     builtin = [worlds.world_summary(w) for w in worlds.builtin_worlds()]
     mine = [worlds.world_summary(w) for w in worlds.custom_worlds()
@@ -719,10 +719,10 @@ async def build_world(file: UploadFile = File(...), api_key: str | None = Form(N
 
 @app.post("/api/worlds/delete")
 def delete_world(req: WorldDeleteRequest):
-    """删除自建世界（仅作者本人）。官方世界不可删。"""
+    """删除自建世界（仅作者本人）。创作者已开发的世界不可删。"""
     w = _resolve_world(req.world_id, req.client_id)
     if w["kind"] != "custom":
-        raise HTTPException(400, "官方世界不能删除")
+        raise HTTPException(400, "创作者已开发的世界不能删除")
     worlds.delete_custom_world(req.world_id)
     return {"ok": True}
 
