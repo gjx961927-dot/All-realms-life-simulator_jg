@@ -3,7 +3,10 @@ backend/.env
 .env
 
 # ── 游戏存档数据 ────────────────────────
-backend/data/
+# 存档 / 订阅登记表绝不进镜像；但激活码池 activation_codes.json 必须随镜像上线，
+# 否则部署后没有任何码可用（每个码都提示"激活码无效"）。
+backend/data/*
+!backend/data/activation_codes.json
 
 # ── 缓存与构建产物 ──────────────────────
 .git
