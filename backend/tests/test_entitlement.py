@@ -39,7 +39,6 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(sm, "SAVES_DIR", tmp_path)
     monkeypatch.setattr(sm, "ACTIVATIONS_PATH", tmp_path / "activations.json")
     main._SESSIONS.clear()
-    main._activate_history.clear()  # 限流按 IP 记，隔离到每个用例
     monkeypatch.setattr(main, "_stream_narrative", _fake_stream)
     monkeypatch.setattr(main, "_call_settle", _fake_settle)
     return TestClient(main.app)
@@ -140,16 +139,6 @@ def test_activate_expired_code_400(client):
     r = client.post("/api/activate", json={"code": _code(-(main.SUB_DAYS + 1)), "client_id": "dev"})
     assert r.status_code == 400
     assert "过期" in r.json()["detail"]
-
-
-def test_activate_rate_limited(client):
-    """单 IP 每窗口超过 5 次尝试 → 429（防暴力穷举签名）。"""
-    for _ in range(main._ACTIVATE_LIMIT):
-        r = client.post("/api/activate", json={"code": "garbage", "client_id": "devx"})
-        assert r.status_code == 400  # 前 5 次都是"无效码"，未触发限流
-    r6 = client.post("/api/activate", json={"code": _code(30), "client_id": "newdev"})
-    assert r6.status_code == 429
-    assert "频繁" in r6.json()["detail"]
 
 
 def test_free_trial_counts_turns_and_gates(client, monkeypatch):

@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -69,12 +69,6 @@ DEFAULT_FREEDOM = 3
 #    要防白嫖请把 _code_digits 换回带 SECRET_KEY 的签名（见 git 历史）。
 SUB_DAYS = 30   # 一个激活码的有效天数（生成日起）
 FREE_TRIAL_TURNS = int(os.getenv("FREE_TRIAL_TURNS", "5"))   # 未激活可免费试玩的回合数（0 = 纯付费）
-
-# 激活接口限流：单 IP 每窗口最多 _ACTIVATE_LIMIT 次尝试，防暴力穷举签名
-_ACTIVATE_WINDOW = 900      # 15 分钟
-_ACTIVATE_LIMIT = 5
-_activate_history: dict[str, list[float]] = {}
-_ACTIVATE_LOCK = threading.Lock()
 
 
 def _freedom_tier(freedom) -> dict:
@@ -210,17 +204,6 @@ def _bump_trial(client_id: str | None, code: str | None = None) -> None:
         rec["trial_used"] = int(rec.get("trial_used", 0)) + 1
         acts[cid] = rec
         sm.save_activations(acts)
-
-
-def _check_activate_rate(ip: str) -> None:
-    """激活接口单 IP 限流：每窗口最多 _ACTIVATE_LIMIT 次尝试，防暴力穷举签名。"""
-    now = time.time()
-    with _ACTIVATE_LOCK:
-        hist = _activate_history.setdefault(ip, [])
-        hist[:] = [t for t in hist if now - t < _ACTIVATE_WINDOW]
-        if len(hist) >= _ACTIVATE_LIMIT:
-            raise HTTPException(429, "尝试过于频繁，请 15 分钟后再试。")
-        hist.append(now)
 
 
 # ── 世界系统（世界 = JSON 规格）──────────────────────────────
@@ -541,15 +524,13 @@ def act(req: ActRequest):
 
 
 @app.post("/api/activate")
-def activate(req: ActivateRequest, request: Request):
+def activate(req: ActivateRequest):
     """输入无状态激活码 → 校验到期日 + 签名 → 通过即解锁。
 
     与旧版（爱发电兑换码 + 订阅凭证）不同：不登记已用码、不生成凭证。码即凭证，
     内嵌到期日，任何设备输入同一个码都得到同一到期日；到期后再输新码即顺延续费。
-    单 IP 限流（_check_activate_rate），防暴力穷举签名。
+    不限次尝试：码由公开公式算出（无防伪），限流防不住穷举，反而误伤正常玩家。
     """
-    ip = request.client.host if request.client else ""
-    _check_activate_rate(ip)
     cid = _norm_cid(req.client_id)
     code = (req.code or "").strip()
     if not cid:
