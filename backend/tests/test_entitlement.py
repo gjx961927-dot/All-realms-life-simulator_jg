@@ -1,8 +1,9 @@
 """"订阅门禁（微信收款 · 服务器端码池）端到端测试。
 
-码池：每个码对应一个日期，只有该日期当天能激活；激活后从该日期起 SUB_DAYS 天有效。
-测试用 fixture 在临时目录写一份码池（今天-5 ~ 今天+60，每日期一个确定性测试码），
-再验证当天激活 / 非当天拒绝 / 无效码 / 试玩门禁 / 镜像持久化等行为。
+码池：每个码对应一年中的一个日子（MM-DD，每年循环复用），只有当天能激活；
+激活后从今天起 SUB_DAYS 天有效。测试用 fixture 在临时目录写一份码池
+（今天-5 ~ 今天+60，每日子一个确定性测试码），再验证当天激活 / 非当天拒绝 /
+无效码 / 循环复用 / 闰日补全 / 试玩门禁 / 镜像持久化等行为。
 
 TestClient + monkeypatch 把两次 LLM 调用替换为固定返回，不触网、不耗额度。
 """
@@ -45,7 +46,7 @@ def _seed_code(days: int) -> str:
 
 def _seed_codes() -> dict:
     return {
-        (date.today() + timedelta(days=i)).isoformat(): _seed_code(i)
+        (date.today() + timedelta(days=i)).strftime("%m-%d"): _seed_code(i)
         for i in range(_RANGE_LO, _RANGE_HI + 1)
     }
 
@@ -105,9 +106,9 @@ def _act(c, sid, cid="dev", code=None):
 
 # ── 码池校验单元 ─────────────────────────────────────
 def test_registry_roundtrip_and_verify_today(client):
-    """码池可查：今天的码 → 今天校验通过，到期 = 对应日 + SUB_DAYS 23:59:59。"""
+    """码池可查：今天的码 → 今天校验通过，到期 = 今天 + SUB_DAYS 23:59:59。"""
     c = _code(0)
-    assert activation_codes.find_date_by_code(c) == date.today().isoformat()
+    assert activation_codes.find_day_by_code(c) == date.today().strftime("%m-%d")
     ok, until, err = main._verify_code(c)
     assert ok is True
     assert until == _expiry_end(0)
@@ -135,9 +136,33 @@ def test_verify_future_code_rejected_today(client):
 
 
 def test_verify_past_code_rejected(client):
-    ok, _, err = main._verify_code(_code(-1))  # 昨天的码已过对应日
+    ok, _, err = main._verify_code(_code(-1))  # 昨天的码今天不能激活
     assert ok is False
     assert err
+
+
+def test_code_recycles_yearly(client):
+    """同一个码每年对应同一天：任意年份的同月同日都查回同一个码（无需重新生成）。
+
+    锚定闰年 2028（含所有日期，含 02-29），避免今天恰逢闰日时跨年构造失败。
+    """
+    c = _code(0)
+    assert activation_codes.find_day_by_code(c) == date.today().strftime("%m-%d")
+    same_day_leap_year = date(2028, date.today().month, date.today().day)
+    assert activation_codes.find_code_for_date(same_day_leap_year) == c
+
+
+def test_full_pool_covers_every_day_including_leap_day(monkeypatch, tmp_path):
+    """补齐码池 → 覆盖一年 366 天（含闰日 02-29），且幂等不覆盖已有码。"""
+    monkeypatch.setattr(activation_codes, "CODES_PATH", tmp_path / "activation_codes.json")
+    assert activation_codes.ensure_full_pool() == 366
+    mapping = activation_codes.load_codes()
+    assert len(mapping) == 366
+    assert "02-29" in mapping
+    assert "01-01" in mapping and "12-31" in mapping
+    # 幂等：再跑一次不新增、不改动
+    assert activation_codes.ensure_full_pool() == 0
+    assert activation_codes.load_codes() == mapping
 
 
 # ── 激活端点 ─────────────────────────────────────────

@@ -117,22 +117,23 @@ def _client_rec(acts: dict, cid: str) -> dict:
 def _verify_code(code: str) -> tuple[bool, str | None, str | None]:
     """校验码池中的激活码：返回 (是否可用, paid_until iso, 错误提示)。
 
-    码池规则：一个码对应一个日期，仅该日期当天可激活；激活后从该日期起
-    _SUB_DAYS 天有效（到期日 23:59:59）。码不可伪造、无需人算。
+    码池规则：一个码对应一年中的一个日子（MM-DD），每年循环使用。只有"今天恰好
+    是那个日子"才能激活；激活后从今天起 _SUB_DAYS 天有效（到期日 23:59:59）。
+    "今天"来自服务器系统时间（datetime.now()），每年同一天用同一个码，无需重新生成。
     """
-    d = activation_codes.find_date_by_code(code)
-    if d is None:
+    day = activation_codes.find_day_by_code(code)
+    if day is None:
         return False, None, "激活码无效。请核对后重试，或联系站长补发。"
     try:
-        adate = datetime.strptime(d, "%Y-%m-%d").date()
-    except ValueError:
+        mm, dd = int(day[:2]), int(day[3:5])
+    except (ValueError, IndexError):
+        return False, None, "激活码无效。请核对后重试，或联系站长补发。"
+    if not (1 <= mm <= 12 and 1 <= dd <= 31):
         return False, None, "激活码无效。请核对后重试，或联系站长补发。"
     today = datetime.now().date()
-    if today < adate:
-        return False, None, f"该激活码要等到 {d} 当天才能激活，请当天再来输入。"
-    if today > adate:
-        return False, None, "该激活码是过期日的码，只能在它对应的当天激活。请领取今天的激活码。"
-    until = (datetime.combine(adate + timedelta(days=SUB_DAYS), datetime.min.time())
+    if (today.month, today.day) != (mm, dd):
+        return False, None, f"这个码是 {mm}月{dd}号 的码，只有当天（{mm}月{dd}号）能激活。今天是 {today.month}月{today.day}号，请领今天的码。"
+    until = (datetime.combine(today + timedelta(days=SUB_DAYS), datetime.min.time())
              + timedelta(days=1) - timedelta(seconds=1))
     return True, until.isoformat(), None
 
@@ -505,10 +506,10 @@ def act(req: ActRequest):
 
 @app.post("/api/activate")
 def activate(req: ActivateRequest):
-    """输入码池激活码 → 查服务器登记日期 → 当天有效即解锁。
+    """输入码池激活码 → 查服务器登记的"日子" → 当天有效即解锁。
 
-    规则：一个码对应一个日期，只有该日期当天能激活；激活后从该日期起
-    _SUB_DAYS 天有效。不限次尝试：码随机、存服务器，无需限流防穷举。
+    规则：一个码对应一年中的一个日子（MM-DD，每年循环），只有当天能激活；
+    激活后从今天起 _SUB_DAYS 天有效。不限次尝试：码随机、存服务器，无需限流防穷举。
     """
     cid = _norm_cid(req.client_id)
     code = (req.code or "").strip()
