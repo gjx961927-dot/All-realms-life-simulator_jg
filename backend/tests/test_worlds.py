@@ -28,7 +28,7 @@ def custom_spec(owner="u1"):
 def test_douluo_world_loaded_from_spec():
     w = worlds.get_world("douluo")
     assert w is not None
-    assert w["name"] == "斗罗大陆"
+    assert w["name"] == "魂兽大陆"
     assert w["kind"] == "builtin"
     assert len(w["rulebook"]) > 1000  # 规则书完整解析（来自 system_prompt.txt）
     t = w["state_template"]

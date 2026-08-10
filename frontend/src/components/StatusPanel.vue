@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { game, ui, worldName } from '../store'
 
 const st = computed(() => game.state)
-// 旧存档无 world_id → 视为斗罗
+// 旧存档无 world_id → 视为魂兽大陆（内部 id 仍为 douluo，向后兼容）
 const isDouluo = computed(() => !st.value?.meta?.world_id || st.value.meta.world_id === 'douluo')
 
 const rings = computed(() => st.value?.soul_rings || [])
@@ -47,7 +47,7 @@ const genericCharacter = computed(() => {
         <template v-else>{{ worldName(st) }}</template>
       </h3>
 
-      <!-- 斗罗专属角色字段 -->
+      <!-- 魂兽大陆专属角色字段 -->
       <dl v-if="isDouluo" class="text-xs space-y-1.5">
         <div class="flex justify-between"><dt class="text-stone-400">魂力</dt><dd class="text-amber-300 font-medium">{{ st.character.soul_level }} 级</dd></div>
         <div class="flex justify-between"><dt class="text-stone-400">武魂</dt><dd class="text-stone-100">{{ st.character.wuhun }}（{{ st.character.wuhun_type }}）</dd></div>
@@ -68,7 +68,7 @@ const genericCharacter = computed(() => {
         <div class="flex justify-between"><dt class="text-stone-400">时间</dt><dd class="text-stone-100">{{ st.location.date }}（{{ st.location.season }}）</dd></div>
       </dl>
 
-      <!-- 魂环（仅斗罗） -->
+      <!-- 魂环（仅魂兽大陆） -->
       <template v-if="isDouluo">
         <h4 class="text-stone-300 text-xs font-semibold mt-4 mb-1">魂环配置</h4>
         <div v-if="rings.length" class="text-xs space-y-1">

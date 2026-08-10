@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
-import { draft, saveApiKey } from '../store'
+import { draft, saveApiKey, DEFAULT_WUHUN } from '../store'
 
 const emit = defineEmits(['complete'])
 
@@ -11,9 +11,9 @@ const total = 5
 // 天赋档 → 先天魂力区间
 const TIERS = [
   { key: '凡人档', range: '先天魂力 1-3', note: '前期吃瘪、容易卡级，逆袭感最强' },
-  { key: '普通魂师档', range: '先天魂力 4-6', note: '蓝银草品质上下，需勤奋 + 际遇' },
+  { key: '普通魂师档', range: '先天魂力 4-6', note: '白灵藤品质上下，需勤奋 + 际遇' },
   { key: '天才档', range: '先天魂力 7-9', note: '顶级武魂级别，前期顺风顺水' },
-  { key: '怪物档', range: '先天魂力 9-10', note: '变异顶级/双生武魂，慎选——上限高但开局不得超原著顶级天才范围' },
+  { key: '怪物档', range: '先天魂力 9-10', note: '变异顶级/双生武魂，慎选——上限高但开局不得超大陆顶级天才范围' },
 ]
 const TIER_RANGE = { '凡人档': [1, 3], '普通魂师档': [4, 6], '天才档': [7, 9], '怪物档': [9, 10] }
 
@@ -23,8 +23,8 @@ const ORIGIN_GOLD = { '平民': [5, 10], '小家族': [100, 300], '宗门子弟'
 const ORIGIN_GOLD_HI = { '平民': 10, '小家族': 300, '宗门子弟': 800, '孤儿': 5 }
 
 const IDENTITIES = [
-  { key: '穿越者', hint: '带着现代记忆醒来，知道斗罗大陆走向' },
-  { key: '原著重生/替换', hint: '成为某位已存在的角色，改变命运' },
+  { key: '穿越者', hint: '带着现代记忆醒来，对这片大陆似懂非懂' },
+  { key: '正典重生/替换', hint: '成为大陆既定剧情中某位已存在的角色，改变命运' },
   { key: '原创角色', hint: '全新的人，出生地、武魂都由你定' },
   { key: '自定义', hint: '你有别的想法，你自己说' },
 ]
@@ -59,7 +59,7 @@ function buildArchive() {
       name: draft.name || '无名',
       gender: draft.gender,
       age: Number(draft.age) || 12,
-      wuhun: draft.wuhun || '蓝银草',
+      wuhun: draft.wuhun || DEFAULT_WUHUN,
       wuhun_type: draft.wuhunType,
       innate_soul_power: Number(draft.innateSoulPower) || 5,
       talent_tier: draft.talentTier || '普通魂师档',
@@ -78,7 +78,7 @@ function buildArchive() {
     start_location: draft.origin,
     direction: draft.direction,
     timeline_binding: draft.timelineBinding,
-    // 初始金魂币：玩家显式填写优先，否则按出身取区间上界（与斗罗规格 origin_defaults 对齐）
+    // 初始金魂币：玩家显式填写优先，否则按出身取区间上界（与魂兽大陆规格 origin_defaults 对齐）
     initial_gold: draft.gold !== undefined && draft.gold !== ''
       ? Number(draft.gold)
       : (ORIGIN_GOLD_HI[draft.origin] ?? 10),
@@ -117,7 +117,7 @@ function buildArchive() {
         <label class="block text-sm text-stone-400 mb-1">具体身份细节（穿越成谁/重生谁/自定义描述）</label>
         <textarea v-model="draft.identityNote" rows="2"
           class="w-full bg-stone-900 border border-stone-700 rounded p-2 text-stone-200"
-          placeholder="例如：穿越成唐三的同村少年 / 千仞雪重生回幼年 / 一柄化形的剑……"></textarea>
+          placeholder="例如：穿越成云昊的同村少年 / 雪无痕重生回幼年 / 一柄化形的剑……"></textarea>
       </div>
       <div class="grid grid-cols-3 gap-2">
         <div>
@@ -138,12 +138,12 @@ function buildArchive() {
       <div>
         <label class="block text-sm text-stone-400 mb-1">出身地</label>
         <input v-model="draft.origin" class="w-full bg-stone-900 border border-stone-700 rounded p-2"
-          placeholder="诺丁城 / 武魂城 / 天斗城 / 某宗门辖地……" />
+          placeholder="云溪镇 / 玄冥城 / 天衡城 / 某宗门辖地……" />
       </div>
       <div>
         <label class="block text-sm text-stone-400 mb-1">出身背景</label>
         <input v-model="draft.background" class="w-full bg-stone-900 border border-stone-700 rounded p-2"
-          placeholder="平民 / 小家族子弟 / 宗门子弟 / 武魂殿相关 / 皇室旁支 / 孤儿……" />
+          placeholder="平民 / 小家族子弟 / 宗门子弟 / 玄冥圣殿相关 / 皇室旁支 / 孤儿……" />
       </div>
       <div class="pt-2 border-t border-stone-800">
         <label class="block text-sm text-amber-200 mb-1">DeepSeek API Key（可选）</label>
@@ -166,7 +166,7 @@ function buildArchive() {
       <div>
         <label class="block text-sm text-stone-400 mb-1">家族与魂师界的关系</label>
         <input v-model="draft.background" class="w-full bg-stone-900 border border-stone-700 rounded p-2"
-          placeholder="家族曾有封号斗罗已衰落 / 父母是普通魂师 / 武魂殿成员后裔……" />
+          placeholder="家族曾有顶尖魂师已衰落 / 父母是普通魂师 / 玄冥圣殿成员后裔……" />
       </div>
       <div>
         <label class="block text-sm text-stone-400 mb-1">执念或秘密（会贯穿剧情）</label>
@@ -226,7 +226,7 @@ function buildArchive() {
       <div>
         <label class="block text-sm text-stone-400 mb-1">武魂（可自选或按出身性格生成）</label>
         <input v-model="draft.wuhun" class="w-full bg-stone-900 border border-stone-700 rounded p-2"
-          placeholder="蓝银草 / 邪眸白虎 / 七宝琉璃塔……" />
+          placeholder="白灵藤 / 烈目白虎 / 琉璃塔……" />
       </div>
       <div>
         <label class="block text-sm text-stone-400 mb-1">初始发展方向</label>
@@ -239,7 +239,7 @@ function buildArchive() {
           </button>
         </div>
       </div>
-      <p class="text-xs text-stone-500">约束：即便选怪物档，开局也控制在原著同级顶级天才范围内——不得开局满环、不得开局神级能力、不得携带唐门以外位面的功法。</p>
+      <p class="text-xs text-stone-500">约束：即便选怪物档，开局也控制在魂兽大陆同级顶级天才范围内——不得开局满环、不得开局神级能力、不得携带玄机阁以外位面的功法。</p>
     </div>
 
     <!-- 第五步：初始财富 -->
@@ -267,7 +267,7 @@ function buildArchive() {
           </select>
         </div>
       </div>
-      <p class="text-xs text-stone-500">时间线：高度绑定=原著事件固定时间触发；半绑定=等你行动进度；完全脱钩=只作背景。</p>
+      <p class="text-xs text-stone-500">时间线：高度绑定=大陆既定剧情固定时间触发；半绑定=等你行动进度；完全脱钩=只作背景。</p>
     </div>
 
     <div class="mt-8 flex justify-between">

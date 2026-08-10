@@ -32,7 +32,7 @@ def good_payload():
         "creation_schema": {"steps": [
             {"step": "身份", "fields": [
                 {"key": "identity", "label": "你的身份", "type": "select",
-                 "options": ["穿越者", "原著角色", "原创角色"], "required": True},
+                 "options": ["穿越者", "正典角色", "原创角色"], "required": True},
                 {"key": "name", "label": "姓名", "type": "text", "required": False},
             ]},
             {"step": "背景", "fields": [

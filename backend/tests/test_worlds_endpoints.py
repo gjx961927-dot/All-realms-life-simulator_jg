@@ -97,7 +97,7 @@ def test_new_game_with_own_custom_world_roundtrip(client, monkeypatch):
 
 def test_douluo_default_when_no_world_id(client, monkeypatch):
     def fake_stream(messages, api_key=None, flush=48, max_tokens=None):
-        yield "斗罗开场。"
+        yield "魂兽大陆开场。"
 
     def fake_settle(messages, api_key=None):
         return {"options": [], "state_delta": {}}
@@ -105,7 +105,7 @@ def test_douluo_default_when_no_world_id(client, monkeypatch):
     monkeypatch.setattr(main, "_stream_narrative", fake_stream)
     monkeypatch.setattr(main, "_call_settle", fake_settle)
     r = client.post("/api/new-game", json={
-        "session_id": "dl1", "archive": {"character": {"name": "唐三", "innate_soul_power": 5}},
+        "session_id": "dl1", "archive": {"character": {"name": "云昊", "innate_soul_power": 5}},
     })
     assert r.status_code == 200
     assert '"world_id": "douluo"' in r.text

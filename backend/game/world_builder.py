@@ -37,7 +37,7 @@ BUILD_PROMPT = """你是「世界观建构师」。用户提供一本小说的�
     "start_location": "开局地点"
   },
   "creation_schema": {
-    "steps": [{"step": "身份", "fields": [{"key": "identity", "label": "你的身份", "type": "select", "options": ["穿越者", "原著角色", "原创角色"], "required": true}, {"key": "identityNote", "label": "具体身份说明", "type": "text", "required": false}]}, {"step": "背景", "fields": [...]}]
+    "steps": [{"step": "身份", "fields": [{"key": "identity", "label": "你的身份", "type": "select", "options": ["穿越者", "正典角色", "原创角色"], "required": true}, {"key": "identityNote", "label": "具体身份说明", "type": "text", "required": false}]}, {"step": "背景", "fields": [...]}]
   }
 }
 

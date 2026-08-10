@@ -94,7 +94,7 @@ def create_savepoint(session_id: str, state: dict, history: list[str],
     return {
         "id": sp_id, "time": ts, "turn": state["meta"]["turn"],
         "place": state["location"]["place"], "name": state["character"]["name"],
-        # 自建世界可能没有斗罗的 soul_level 字段
+        # 自建世界可能没有魂兽大陆的 soul_level 字段
         "soul_level": state["character"].get("soul_level", 0),
     }
 

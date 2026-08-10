@@ -1,10 +1,11 @@
 """权威状态模型 + 变动单(delta)校验钳制。后端是唯一账本。
 
 混合通用化（见 docs/superpowers/specs/2026-08-10-multi-world-platform-design.md）：
-- 保留斗罗字段路径（character.soul_level / resources.gold / soul_rings），
+- 保留魂兽大陆字段路径（character.soul_level / resources.gold / soul_rings），
   同时新增通用 stats 字典，供自建世界使用。
-- 默认世界 = 斗罗：default_state(archive) / validate_delta(delta, state) /
-  apply_delta(state, delta) 不带 world 时按斗罗处理，旧调用与旧存档零改动。
+- 默认世界 = 魂兽大陆（内部 id 为 douluo）：default_state(archive) /
+  validate_delta(delta, state) / apply_delta(state, delta) 不带 world 时按
+  魂兽大陆处理，旧调用与旧存档零改动。
 """
 from __future__ import annotations
 
@@ -121,7 +122,7 @@ def default_state(archive: dict[str, Any], world=None) -> dict[str, Any]:
             "session_id": archive.get("session_id", ""),
             "created_at": archive.get("created_at", ""),
             "world_id": (world.get("id") if isinstance(world, dict) else world) or "douluo",
-            "world_name": world.get("name", "斗罗大陆") if isinstance(world, dict) else "斗罗大陆",
+            "world_name": world.get("name", "魂兽大陆") if isinstance(world, dict) else "魂兽大陆",
         },
     }
     if t.get("rings"):
@@ -132,13 +133,13 @@ def default_state(archive: dict[str, Any], world=None) -> dict[str, Any]:
 def validate_delta(delta: dict, state: dict, world=None) -> dict:
     """校验并钳制变动单，返回清洗后的 delta（不直接改 state）。
 
-    同时接受通用键（resources/stats 增量）与斗罗旧键（gold/silver/copper、
+    同时接受通用键（resources/stats 增量）与魂兽大陆旧键（gold/silver/copper、
     soul_level 绝对目标、soul_ring_add）。输出保留旧键镜像以兼容旧调用。
     """
     t = template_of(world)
     out = deepcopy(delta) if isinstance(delta, dict) else {}
 
-    # ── resources：通用 dict + 斗罗旧键别名合并，钳到 min ──
+    # ── resources：通用 dict + 魂兽大陆旧键别名合并，钳到 min ──
     res = state["resources"]
     res_spec = t.get("resources", {})
     res_deltas: dict[str, int] = {}
@@ -175,7 +176,7 @@ def validate_delta(delta: dict, state: dict, world=None) -> dict:
         stats_d[k] = inc
     out["stats"] = stats_d
 
-    # ── 等级字段（斗罗旧键）：绝对目标，max_step 限步、floor_from 兜底 ──
+    # ── 等级字段（魂兽大陆旧键）：绝对目标，max_step 限步、floor_from 兜底 ──
     lf = t.get("level_field")
     if lf and lf in state["character"]:
         if lf in out and out[lf] is not None:
@@ -189,7 +190,7 @@ def validate_delta(delta: dict, state: dict, world=None) -> dict:
             out[lf] = max(floor, cur + d)
         else:
             out.pop(lf, None)
-    # 斗罗旧键 soul_level 只在命中 character 的等级字段上生效，否则丢弃
+    # 魂兽大陆旧键 soul_level 只在命中 character 的等级字段上生效，否则丢弃
     if "soul_level" in out and (lf != "soul_level" or lf not in state["character"]):
         out.pop("soul_level", None)
 
@@ -202,7 +203,7 @@ def validate_delta(delta: dict, state: dict, world=None) -> dict:
         affection[name] = max(aff_min, min(aff_max, cur + _clamp_int(inc)))
     out["affection"] = affection
 
-    # ── rings（斗罗专属进阶表）：按 cap_slots 上限钳制年限 ──
+    # ── rings（魂兽大陆专属进阶表）：按 cap_slots 上限钳制年限 ──
     ring_spec = t.get("rings")
     if ring_spec and out.get("soul_ring_add"):
         caps = ring_spec.get("cap_slots", [])

@@ -1,6 +1,6 @@
 <script setup>
 import { computed } from 'vue'
-import { draft } from '../store'
+import { draft, DEFAULT_WUHUN } from '../store'
 
 const props = defineProps({
   archive: { type: Object, default: null },
@@ -10,12 +10,12 @@ const emit = defineEmits(['confirm', 'back'])
 
 const TALENT_NOTE = {
   '凡人档': '先天 1-3 · 前期吃瘪，逆袭感最强',
-  '普通魂师档': '先天 4-6 · 蓝银草品质上下',
+  '普通魂师档': '先天 4-6 · 白灵藤品质上下',
   '天才档': '先天 7-9 · 顶级武魂级别',
-  '怪物档': '先天 9-10 · 慎选，开局不超原著顶级天才范围',
+  '怪物档': '先天 9-10 · 慎选，开局不超大陆顶级天才范围',
 }
 
-// 自建世界（非斗罗）：档案来自 GenericWizard，用 world.creation_schema 的 label 展示
+// 自建世界（非魂兽大陆）：档案来自 GenericWizard，用 world.creation_schema 的 label 展示
 const isGeneric = computed(() => props.world && props.world.id !== 'douluo')
 
 const card = computed(() => ({
@@ -23,7 +23,7 @@ const card = computed(() => ({
   gender: draft.gender,
   age: draft.age,
   identity: draft.identity + (draft.identityNote ? `（${draft.identityNote}）` : ''),
-  wuhun: `${draft.wuhun || '蓝银草'}（${draft.wuhunType}）`,
+  wuhun: `${draft.wuhun || DEFAULT_WUHUN}（${draft.wuhunType}）`,
   innate: draft.innateSoulPower ?? '—',
   talent: draft.talentTier ? `${draft.talentTier} · ${TALENT_NOTE[draft.talentTier]}` : '未选',
   direction: draft.developmentDirection,
@@ -60,7 +60,7 @@ const genericRows = computed(() => {
     <div class="rounded-lg border border-amber-800/60 bg-stone-900/80 p-6 shadow-2xl">
       <h2 class="text-center text-2xl font-bold text-amber-200 mb-1">角色档案卡</h2>
       <p class="text-center text-sm text-stone-500 mb-6">
-        {{ isGeneric ? `确认后，你在「${world.name}」的旅程正式开始` : '确认后，你的斗罗大陆之行正式开始' }}
+        {{ isGeneric ? `确认后，你在「${world.name}」的旅程正式开始` : '确认后，你的魂兽大陆之行正式开始' }}
       </p>
 
       <!-- 通用世界（自建）：按 creation_schema 字段展示 -->
@@ -72,7 +72,7 @@ const genericRows = computed(() => {
         </div>
       </dl>
 
-      <!-- 斗罗大陆：专属档案卡 -->
+      <!-- 魂兽大陆：专属档案卡 -->
       <dl v-else class="space-y-2 text-sm">
         <div class="flex justify-between border-b border-stone-800 pb-2"><dt class="text-stone-400">姓名</dt><dd class="text-stone-100">{{ card.name }}（{{ card.gender }}，{{ card.age }}岁）</dd></div>
         <div class="flex justify-between border-b border-stone-800 pb-2"><dt class="text-stone-400">身份</dt><dd class="text-stone-100 text-right">{{ card.identity }}</dd></div>

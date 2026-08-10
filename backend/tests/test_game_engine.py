@@ -13,10 +13,10 @@ def make():
 
 def test_applies_money_and_affection():
     s = make()
-    apply_delta(s, {"gold": -3, "silver": 2, "affection": {"唐三": 5}})
+    apply_delta(s, {"gold": -3, "silver": 2, "affection": {"云昊": 5}})
     assert s["resources"]["gold"] == 7
     assert s["resources"]["silver"] == 2
-    assert s["affection"]["唐三"] == 5
+    assert s["affection"]["云昊"] == 5
 
 
 def test_applies_soul_level_and_ring():
@@ -28,12 +28,12 @@ def test_applies_soul_level_and_ring():
 
 def test_affection_decay_when_month_passes():
     s = make()
-    s["affection"]["唐三"] = 30
-    s["affection_last_seen"]["唐三"] = 0
-    apply_delta(s, {"month_delta": 2, "affection": {"小舞": 3}})
-    # 唐三 2 个月未见 → 每月-1 共-2；小舞刚见面不衰减
-    assert s["affection"]["唐三"] == 28
-    assert s["affection"]["小舞"] == 3
+    s["affection"]["云昊"] = 30
+    s["affection_last_seen"]["云昊"] = 0
+    apply_delta(s, {"month_delta": 2, "affection": {"苏灵儿": 3}})
+    # 云昊 2 个月未见 → 每月-1 共-2；苏灵儿刚见面不衰减
+    assert s["affection"]["云昊"] == 28
+    assert s["affection"]["苏灵儿"] == 3
 
 
 def test_season_inferred_from_date():

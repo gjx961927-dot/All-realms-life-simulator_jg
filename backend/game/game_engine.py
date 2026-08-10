@@ -24,7 +24,7 @@ def _guess_season(date: str) -> str:
 def apply_delta(state: dict, raw_delta: dict, world=None) -> dict:
     """校验 → 落账 → 好感衰减 → 季节 → 回合自增。就地修改 state。
 
-    world 决定等级字段名与好感钳制区间；缺省按斗罗处理（向后兼容）。
+    world 决定等级字段名与好感钳制区间；缺省按魂兽大陆处理（内部 id 为 douluo，向后兼容）。
     """
     t = template_of(world)
     delta = validate_delta(raw_delta, state, world)
@@ -36,7 +36,7 @@ def apply_delta(state: dict, raw_delta: dict, world=None) -> dict:
     for name, inc in delta.get("stats", {}).items():
         state.setdefault("stats", {})[name] = state["stats"].get(name, 0) + inc
 
-    # 等级字段（斗罗 soul_level）：validate_delta 输出已是钳制后的绝对目标
+    # 等级字段（魂兽大陆 soul_level）：validate_delta 输出已是钳制后的绝对目标
     lf = t.get("level_field")
     if lf and lf in state["character"] and lf in delta:
         state["character"][lf] = delta[lf]

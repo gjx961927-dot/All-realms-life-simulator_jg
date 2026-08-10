@@ -13,7 +13,7 @@ _DOULUO = worlds.get_world("douluo")  # 无 world 时的默认规则书来源
 
 
 def system_prompt(world: dict | None = None) -> str:
-    """规则书全文：有世界取世界 rulebook，否则斗罗默认。"""
+    """规则书全文：有世界取世界 rulebook，否则魂兽大陆默认。"""
     if isinstance(world, dict) and world.get("rulebook"):
         return world["rulebook"]
     return _SYSTEM
@@ -89,7 +89,7 @@ def _douluo_summary(state: dict) -> str:
 
 
 def state_summary(state: dict, world: dict | None = None) -> str:
-    """按世界类型渲染状态摘要：斗罗走专属格式，其余走通用模板。"""
+    """按世界类型渲染状态摘要：魂兽大陆走专属格式，其余走通用模板。"""
     world = _world_or_douluo(world)
     if world.get("summary") == "douluo":
         return _douluo_summary(state)
@@ -164,7 +164,7 @@ def build_opening_messages(state: dict, archive: dict, chars: int | None = None,
     if world.get("summary") == "douluo":
         user = (
             f"新玩家已创建角色，档案卡：{json.dumps(archive, ensure_ascii=False)}。\n"
-            "请写出这场斗罗大陆之行的开场白：交代当前地点、季节、出场人物或氛围，"
+            "请写出这场魂兽大陆之行的开场白：交代当前地点、季节、出场人物或氛围，"
             "让玩家感受到自己是谁、身在何处，结尾给出 3-4 个行动选项。"
             "若玩家选择的是原创/穿越/重生身份，请在叙述中自然体现。\n"
             "请以【地点·场景·季节·时段】开头。"

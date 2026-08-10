@@ -1,9 +1,9 @@
 {
   "id": "douluo",
-  "name": "斗罗大陆",
+  "name": "魂兽大陆",
   "kind": "builtin",
   "owner": null,
-  "desc": "以《斗罗大陆》第一部为基底的高自由度魂师世界文字 RPG",
+  "desc": "魂师与魂兽共存的开放修炼大陆文字 RPG",
   "rulebook_file": "backend/prompts/system_prompt.txt",
   "summary": "douluo",
   "state_template": {
@@ -11,8 +11,8 @@
       "name": "无名",
       "gender": "?",
       "age": 12,
-      "wuhun": "蓝银草",
-      "wuhun_type": "器武魂",
+      "wuhun": "白灵藤",
+      "wuhun_type": "植物武魂",
       "innate_soul_power": 5,
       "soul_level": {"init": 5, "floor_from": "innate_soul_power", "max_step": 2},
       "talent_tier": "普通魂师档",
@@ -32,12 +32,12 @@
       "copper": {"init": 0, "min": 0}
     },
     "stats": {},
-    "affection_chars": ["唐三", "小舞", "戴沐白", "朱竹清", "奥斯卡", "宁荣荣", "弗兰德", "玉小刚", "比比东", "千仞雪", "胡列娜"],
+    "affection_chars": ["云昊", "苏灵儿", "楚天雄", "夜蓉", "洛青禾", "花弄影", "铁砚", "顾沧澜", "墨清歌", "雪无痕", "月婳"],
     "affection_min": -100,
     "affection_max": 100,
-    "factions": ["武魂殿", "七宝琉璃宗", "史莱克学院", "天斗皇室", "星罗皇室", "中立自由人"],
+    "factions": ["玄冥圣殿", "琉璃谷", "苍澜学院", "天衡皇朝", "曜日皇朝", "中立自由人"],
     "inventory": [],
-    "start_location": "诺丁城",
+    "start_location": "云溪镇",
     "rings": {"cap_slots": [423, 764, 1760, 5000, 12000, 20000, 50000, 80000, 100000]},
     "meta": {"rewind_left": 3}
   },

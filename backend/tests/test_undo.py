@@ -53,7 +53,7 @@ def _new_game(c, sid="t1"):
     resp = c.post("/api/new-game", json={
         "archive": {
             "character": {"name": "测试", "innate_soul_power": 5, "origin": "平民"},
-            "start_location": "诺丁城",
+            "start_location": "云溪镇",
         },
         "session_id": sid,  # session_id 在 body 顶层，服务端据此创建会话
     })

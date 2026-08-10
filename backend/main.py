@@ -1,4 +1,4 @@
-"""《斗罗大陆人生模拟器》后端 — FastAPI 入口。"""
+"""《魂兽大陆人生模拟器》后端 — FastAPI 入口。"""
 from __future__ import annotations
 
 import json
@@ -31,7 +31,7 @@ from game.world_builder import _friendly_build_error, build_world as _call_build
 
 load_dotenv()
 
-app = FastAPI(title="斗罗大陆人生模拟器 API", version="0.1.0")
+app = FastAPI(title="魂兽大陆人生模拟器 API", version="0.1.0")
 app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_credentials=True,
     allow_methods=["*"], allow_headers=["*"],
@@ -362,7 +362,7 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False,
     sess = _load_session(session_id)
     state, base_history = sess["state"], list(sess["history"])
     tier = _freedom_tier(freedom)
-    # 世界从会话状态恢复（旧存档无 world_id → 回落斗罗）
+    # 世界从会话状态恢复（旧存档无 world_id → 回落魂兽大陆）
     world = worlds.get_world(state.get("meta", {}).get("world_id", "douluo")) \
         or worlds.get_world("douluo")
 

@@ -1,4 +1,4 @@
-# Render Blueprint — 斗罗大陆人生模拟器
+# Render Blueprint — 魂兽大陆人生模拟器
 # 部署方式：登录 Render → New → Blueprint Instance → 选择本仓库
 # 首次部署会提示填入 DEEPSEEK_API_KEY（sync: false 表示手动输入）
 services:

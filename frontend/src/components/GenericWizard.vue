@@ -96,7 +96,7 @@ function buildArchive() {
           class="w-full bg-stone-900 border border-stone-700 rounded p-2 text-stone-200" />
       </div>
 
-      <!-- API Key（BYOK，与斗罗向导一致） -->
+      <!-- API Key（BYOK，与魂兽大陆向导一致） -->
       <div class="pt-2 border-t border-stone-800">
         <label class="block text-sm text-amber-200 mb-1">DeepSeek API Key（可选）</label>
         <input v-model="draft.apiKey" type="password" @input="onApiKeyInput" autocomplete="off"

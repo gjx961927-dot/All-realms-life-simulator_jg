@@ -7,7 +7,7 @@ from game.state_schema import default_state, validate_delta
 
 def make_archive(**kw):
     base = {"character": {"name": "测试", "gender": "男", "age": 12,
-            "wuhun": "蓝银草", "innate_soul_power": 5, "talent_tier": "普通魂师档",
+            "wuhun": "白灵藤", "innate_soul_power": 5, "talent_tier": "普通魂师档",
             "origin": "平民", "initial_gold": 8}}
     base.update(kw)
     return base
@@ -18,7 +18,7 @@ def test_default_state_starts_at_innate():
     assert s["character"]["soul_level"] == 5
     assert s["soul_rings"] == []
     assert s["resources"]["gold"] == 8
-    assert s["affection"]["唐三"] == 0
+    assert s["affection"]["云昊"] == 0
 
 
 def test_initial_gold_at_archive_root():
@@ -39,9 +39,9 @@ def test_validate_clamps_gold_non_negative():
 
 def test_validate_clamps_affection():
     s = default_state(make_archive())
-    s["affection"]["唐三"] = 99
-    d = validate_delta({"affection": {"唐三": 5}}, s)
-    assert d["affection"]["唐三"] == 100
+    s["affection"]["云昊"] = 99
+    d = validate_delta({"affection": {"云昊": 5}}, s)
+    assert d["affection"]["云昊"] == 100
 
 
 def test_validate_caps_soul_level_delta():
