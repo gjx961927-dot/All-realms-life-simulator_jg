@@ -10,6 +10,7 @@ import GameView from './views/GameView.vue'
 import CreationWizard from './components/CreationWizard.vue'
 import GenericWizard from './components/GenericWizard.vue'
 import CharacterCard from './components/CharacterCard.vue'
+import FreedomControl from './components/FreedomControl.vue'
 import ActivationPanel from './components/ActivationPanel.vue'
 
 const archive = ref(null)
@@ -88,6 +89,9 @@ onMounted(async () => {
     <CharacterCard v-else-if="ui.view === 'review'" :archive="archive" :world="worlds.selected"
       @confirm="onCardConfirm" @back="onCardBack" />
     <GameView v-else-if="ui.view === 'game'" />
+
+    <!-- 右上角常驻自由度按钮：游玩全程可调，开场的字数也受它控制 -->
+    <FreedomControl v-if="ui.view !== 'home'" />
 
     <!-- 订阅 / 激活弹窗（Home 与游戏内均可触发） -->
     <ActivationPanel />
