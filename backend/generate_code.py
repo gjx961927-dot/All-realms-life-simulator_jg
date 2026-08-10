@@ -21,6 +21,9 @@ import os
 import sys
 from datetime import date, datetime, timedelta
 
+from dotenv import load_dotenv
+
+load_dotenv()  # 读取与后端同一份 .env，保证 SECRET_KEY 一致
 SECRET_KEY = os.getenv("SECRET_KEY", "MySuperSecretSimulatorKey_123")
 
 
