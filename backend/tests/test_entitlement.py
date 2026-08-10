@@ -46,9 +46,10 @@ def client(monkeypatch, tmp_path):
 
 
 def _code(days: int) -> str:
-    """生成一个到期日 = 今天 + days 天的合法激活码（用 main 里的签名算法）。"""
+    """生成一个到期日 = 今天 + days 天的合法唯一激活码（随机号 + main 里的签名算法）。"""
     d = (date.today() + timedelta(days=days)).strftime("%Y%m%d")
-    return f"{d}-{main._code_signature(d)}"
+    nonce = "A1B2"  # 固定随机号，测试可复现
+    return f"{d}-{nonce}-{main._code_signature(d, nonce)}"
 
 
 def _expiry_end(days: int) -> str:
@@ -90,17 +91,19 @@ def _act(c, sid, cid="dev", code=None):
 def test_code_helpers():
     """签名/解析/校验算法自洽：确定性、大小写与连字符宽容、非法一律拒绝。"""
     d = (date.today() + timedelta(days=30)).strftime("%Y%m%d")
-    sig = main._code_signature(d)
+    nonce = "A1B2"
+    sig = main._code_signature(d, nonce)
     assert sig and len(sig) == 4 and sig.isalnum()
-    assert main._parse_code(f"{d}-{sig}") == (d, sig)
-    assert main._parse_code(f"{d}{sig.lower()}") == (d, sig)  # 小写 + 去连字符
-    assert main._parse_code("garbage!!!") == ("", "")         # 非法 → 空对
+    assert main._parse_code(f"{d}-{nonce}-{sig}") == (d, nonce, sig)
+    assert main._parse_code(f"{d}{nonce.lower()}{sig.lower()}") == (d, nonce, sig)  # 小写 + 去连字符
+    assert main._parse_code("garbage!!!") == ("", "", "")         # 非法 → 空三元组
+    assert main._parse_code(f"{d}-{nonce}") == ("", "", "")        # 缺签名 → 非法
 
-    ok, until = main._verify_code(f"{d}-{sig}")
+    ok, until = main._verify_code(f"{d}-{nonce}-{sig}")
     assert ok is True and until == _expiry_end(30)
-    assert main._verify_code(f"{d}-0000")[0] is False         # 签名不符
-    assert main._verify_code(_code(-1))[0] is False           # 过期
-    assert main._verify_code("20261301-AAAA")[0] is False     # 非法日期（13 月）
+    assert main._verify_code(f"{d}-{nonce}-0000")[0] is False     # 签名不符
+    assert main._verify_code(_code(-1))[0] is False               # 过期
+    assert main._verify_code("20261301-A1B2-AAAA")[0] is False    # 非法日期（13 月）
 
 
 def test_activate_sets_paid_until(client):
@@ -130,7 +133,7 @@ def test_activate_requires_client_id(client):
 
 
 def test_activate_invalid_code_400(client):
-    r = client.post("/api/activate", json={"code": "20260909-0000", "client_id": "dev"})
+    r = client.post("/api/activate", json={"code": "20260909-A1B2-0000", "client_id": "dev"})
     assert r.status_code == 400
     assert "无效" in r.json()["detail"]
 

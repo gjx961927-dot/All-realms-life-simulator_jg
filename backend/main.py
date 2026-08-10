@@ -123,22 +123,25 @@ def _client_rec(acts: dict, cid: str) -> dict:
     return rec if isinstance(rec, dict) else {}
 
 
-def _code_signature(date_part: str) -> str:
-    """防伪签名 = SHA256(到期日期 + SECRET_KEY) 前 4 位大写（十六进制）。"""
-    return hashlib.sha256(f"{date_part}{SECRET_KEY}".encode()).hexdigest()[:4].upper()
+def _code_signature(date_part: str, nonce: str) -> str:
+    """防伪签名 = SHA256(到期日期 + 随机号 + SECRET_KEY) 前 4 位大写（十六进制）。
+
+    随机号参与签名 → 同一到期日也能生成无数个不同的码（每码唯一）。
+    """
+    return hashlib.sha256(f"{date_part}{nonce}{SECRET_KEY}".encode()).hexdigest()[:4].upper()
 
 
-def _parse_code(code: str) -> tuple[str, str]:
-    """规范化为 (YYYYMMDD, 签名)。忽略空白/连字符/大小写；非 8+4 位视为非法。"""
+def _parse_code(code: str) -> tuple[str, str, str]:
+    """规范化为 (YYYYMMDD, 随机号, 签名)。忽略空白/连字符/大小写；非 8+4+4 位视为非法。"""
     s = "".join(ch for ch in (code or "").upper() if ch in "0123456789ABCDEF")
-    if len(s) != 12:
-        return "", ""
-    return s[:8], s[8:]
+    if len(s) != 16:
+        return "", "", ""
+    return s[:8], s[8:12], s[12:]
 
 
 def _verify_code(code: str) -> tuple[bool, str | None]:
     """无状态校验激活码：返回 (是否有效且在有效期内, paid_until iso)。"""
-    date_part, sig = _parse_code(code)
+    date_part, nonce, sig = _parse_code(code)
     if not date_part:
         return False, None
     try:
@@ -147,7 +150,7 @@ def _verify_code(code: str) -> tuple[bool, str | None]:
         return False, None
     if expiry < datetime.now().date():   # 到期日当天仍有效，次日作废
         return False, None
-    if not hmac.compare_digest(_code_signature(date_part), sig):
+    if not hmac.compare_digest(_code_signature(date_part, nonce), sig):
         return False, None
     paid_until = (datetime.combine(expiry, datetime.min.time())
                   + timedelta(days=1) - timedelta(seconds=1))  # 到期日 23:59:59
@@ -549,7 +552,7 @@ def activate(req: ActivateRequest, request: Request):
         raise HTTPException(400, "请输入激活码")
     ok, until = _verify_code(code)
     if not ok:
-        date_part, _ = _parse_code(code)
+        date_part, _, _ = _parse_code(code)
         if date_part:
             try:
                 if datetime.strptime(date_part, "%Y%m%d").date() < datetime.now().date():

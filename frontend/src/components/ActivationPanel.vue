@@ -143,7 +143,7 @@ const trialLeft = () => Math.max(0, entitlement.trialLimit - entitlement.trialUs
 
       <!-- 输码激活 -->
       <input v-model="code" @keyup.enter="submit" :disabled="busy"
-        placeholder="粘贴激活码，如 20260909-A8F3"
+        placeholder="粘贴激活码，如 20260909-7A2C-F8D1"
         class="w-full mb-2 px-3 py-2 rounded-md bg-stone-800 border border-stone-600 text-stone-100 placeholder-stone-500 focus:border-amber-500 outline-none" />
       <button @click="submit" :disabled="busy"
         class="w-full py-2.5 rounded-lg bg-amber-600 text-stone-950 font-medium hover:bg-amber-500 disabled:opacity-50 transition">
