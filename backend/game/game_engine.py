@@ -52,6 +52,10 @@ def apply_delta(state: dict, raw_delta: dict, world=None) -> dict:
         state.setdefault("affection_last_seen", {})[name] = state["meta"]["month"]
         touched.add(name)
 
+    # 势力声望：通用 dict 增量（validate_delta 已把未知势力剔除并钳制）
+    for name, inc in delta.get("faction", {}).items():
+        state["faction"][name] = state["faction"].get(name, 0) + inc
+
     if delta.get("soul_ring_add"):
         state.setdefault("soul_rings", []).append(delta["soul_ring_add"])
 

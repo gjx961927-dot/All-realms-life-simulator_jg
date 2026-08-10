@@ -65,6 +65,30 @@ def _generic_summary(state: dict, world: dict) -> str:
     return "\n".join(lines)
 
 
+_REALM_NAMES = {1: "吐纳", 2: "交感", 3: "天人", 4: "化羽", 5: "地君", 6: "天君", 7: "无上"}
+
+
+def _wanwusheng_summary(state: dict) -> str:
+    c = state["character"]
+    realm = int(c.get("realm", 1))
+    realm_name = _REALM_NAMES.get(realm, realm)
+    stats = state.get("stats", {})
+    aff = "，".join(f"{k}{v}" for k, v in sorted(
+        state["affection"].items(), key=lambda x: -x[1]) if v)
+    return (
+        f"姓名：{c['name']} | 性别：{c['gender']} | 年龄：{c['age']} | 复苏前职业：{c.get('identity', '?')}\n"
+        f"境界：{realm_name}（{realm}/7）| 灵力：{stats.get('灵力', 0)} | 神识：{stats.get('神识', 0)} | 体魄：{stats.get('体魄', 0)}\n"
+        f"特质：{'、'.join(c.get('traits') or []) or '无'} | 秘密：{c.get('secret') or '无'}\n"
+        f"所在地：{state['location']['place']} | 时间：{state['location']['date']}（{state['location']['season']}）\n"
+        f"财富：{state['resources'].get('元', 0)} 元\n"
+        f"势力声望：{state['faction']}\n"
+        f"好感度：{aff or '无'}\n"
+        f"道具：{state['inventory']}\n"
+        f"笔记：{state['notes']}\n"
+        f"游玩方向：{state['meta']['direction']} | 时间线绑定：{state['meta']['timeline_binding']}"
+    )
+
+
 def _douluo_summary(state: dict) -> str:
     c = state["character"]
     rings = "；".join(
@@ -91,8 +115,11 @@ def _douluo_summary(state: dict) -> str:
 def state_summary(state: dict, world: dict | None = None) -> str:
     """按世界类型渲染状态摘要：魂兽大陆走专属格式，其余走通用模板。"""
     world = _world_or_douluo(world)
-    if world.get("summary") == "douluo":
+    s = world.get("summary")
+    if s == "douluo":
         return _douluo_summary(state)
+    if s == "wanwusheng":
+        return _wanwusheng_summary(state)
     return _generic_summary(state, world)
 
 

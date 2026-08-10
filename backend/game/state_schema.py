@@ -203,6 +203,14 @@ def validate_delta(delta: dict, state: dict, world=None) -> dict:
         affection[name] = max(aff_min, min(aff_max, cur + _clamp_int(inc)))
     out["affection"] = affection
 
+    # ── faction：势力声望增量，钳到 [affection_min, affection_max]，未知势力忽略 ──
+    faction: dict[str, int] = {}
+    for name, inc in (out.get("faction") or {}).items():
+        if name not in state["faction"]:
+            continue  # 未知势力忽略（越权钳制）
+        faction[name] = max(aff_min, min(aff_max, state["faction"].get(name, 0) + _clamp_int(inc)))
+    out["faction"] = faction
+
     # ── rings（魂兽大陆专属进阶表）：按 cap_slots 上限钳制年限 ──
     ring_spec = t.get("rings")
     if ring_spec and out.get("soul_ring_add"):
