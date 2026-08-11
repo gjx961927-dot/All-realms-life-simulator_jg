@@ -129,6 +129,15 @@ function sessionLabel(s) {
   return s.soul_level ? `${s.name}（魂力${s.soul_level}）` : s.name
 }
 
+// 找出与指定世界关联的存档
+function saveForWorld(worldId) {
+  return sessions.value.find(s => s.world_id === worldId)
+}
+
+function continueSave(save) {
+  emit('continue', save)
+}
+
 onMounted(async () => {
   refreshEntitlement()
   loadWorlds()
@@ -160,10 +169,16 @@ onMounted(async () => {
               <span class="text-[10px] px-2 py-0.5 rounded-full bg-amber-900/60 text-amber-300">创作者</span>
             </div>
             <p class="text-sm text-stone-400 flex-1 mb-4">{{ w.desc }}</p>
-            <button @click="emit('newGame', w)"
-              class="w-full py-2.5 rounded-lg bg-amber-600 text-stone-950 font-medium hover:bg-amber-500 transition">
-              进入「{{ w.name }}」
-            </button>
+            <div class="space-y-2">
+              <button v-if="saveForWorld(w.id)" @click="continueSave(saveForWorld(w.id))"
+                class="w-full py-2.5 rounded-lg bg-emerald-700 text-white font-medium hover:bg-emerald-600 transition text-sm">
+                ▶ 继续冒险（{{ saveForWorld(w.id).name }} · 第{{ saveForWorld(w.id).turn }}回合）
+              </button>
+              <button @click="emit('newGame', w)"
+                class="w-full py-2.5 rounded-lg bg-amber-600 text-stone-950 font-medium hover:bg-amber-500 transition">
+                进入「{{ w.name }}」
+              </button>
+            </div>
           </div>
         </div>
         <p v-else class="text-sm text-stone-500">世界加载中…</p>
@@ -184,10 +199,16 @@ onMounted(async () => {
                 class="text-xs text-stone-500 hover:text-red-400 transition disabled:opacity-30">删除</button>
             </div>
             <p class="text-sm text-stone-400 flex-1 mb-4">{{ w.desc || '由你上传小说生成的专属世界' }}</p>
-            <button @click="emit('newGame', w)"
-              class="w-full py-2.5 rounded-lg border border-amber-600/60 text-amber-200 hover:bg-amber-900/30 transition">
-              进入「{{ w.name }}」
-            </button>
+            <div class="space-y-2">
+              <button v-if="saveForWorld(w.id)" @click="continueSave(saveForWorld(w.id))"
+                class="w-full py-2.5 rounded-lg bg-emerald-700 text-white font-medium hover:bg-emerald-600 transition text-sm">
+                ▶ 继续冒险（{{ saveForWorld(w.id).name }} · 第{{ saveForWorld(w.id).turn }}回合）
+              </button>
+              <button @click="emit('newGame', w)"
+                class="w-full py-2.5 rounded-lg border border-amber-600/60 text-amber-200 hover:bg-amber-900/30 transition">
+                进入「{{ w.name }}」
+              </button>
+            </div>
           </div>
         </div>
         <p v-else class="text-sm text-stone-500 mb-4">还没有自建世界——上传一本你喜欢的小说，AI 会帮你搭出它的世界框架。</p>

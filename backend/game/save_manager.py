@@ -130,6 +130,8 @@ def list_sessions(client_id: str | None = None) -> list[dict]:
                     "turn": st["meta"]["turn"],
                     "place": st["location"]["place"],
                     "date": st["location"]["date"],
+                    "world_id": st["meta"].get("world_id", "douluo"),
+                    "world_name": st["meta"].get("world_name", "魂兽大陆"),
                 })
     return sorted(out, key=lambda x: x["session_id"], reverse=True)
 

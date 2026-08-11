@@ -67,9 +67,63 @@ async function onCardConfirm() {
   }
 }
 
-function onContinue() {
+function onContinue(save) {
+  if (save) {
+    // 直接恢复指定存档（从世界卡片「继续冒险」按钮触发）
+    resumeGame(save.session_id)
+    return
+  }
   ui.view = 'game'
   ui.showSave = true
+}
+
+async function resumeGame(sessionId) {
+  ui.busy = true
+  game.streaming = true
+  game.turnDone = false
+  game.turnCommitted = false
+  game.narrative = ''
+  game.options = []
+  game.notes = []
+  game.event = ''
+  game.lastChoice = null
+  game.turns = []
+  game.canUndo = false
+  game.error = ''
+  game.sessionId = sessionId
+  try {
+    const body = { client_id: clientId(), code: getSubscriptionCode() || null }
+    const resp = await fetch('/api/resume', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, session_id: sessionId }),
+    })
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({}))
+      throw new Error(err.detail || `请求失败 ${resp.status}`)
+    }
+    const d = await resp.json()
+    setGameState(d.state)
+    // 把历史回合压进 turns（GameView 展示用）
+    game.turns = (d.turns || []).map(t => ({
+      narrative: t.narrative || '',
+      options: t.options || [],
+      notes: t.notes || [],
+      event: t.event || '',
+      choice: t.choice || null,
+      html: (t.narrative || '').replace(/<[^>]+>/g, ''),
+    }))
+    game.narrative = game.turns.length ? game.turns[game.turns.length - 1].narrative : ''
+    game.turnDone = true
+    game.turnCommitted = true
+    game.streaming = false
+    ui.view = 'game'
+    ui.busy = false
+  } catch (e) {
+    ui.busy = false
+    if (isGateError(e)) { ui.activationMsg = e.message; ui.activationOpen = true }
+    else alert(e.message)
+  }
 }
 
 onMounted(async () => {
