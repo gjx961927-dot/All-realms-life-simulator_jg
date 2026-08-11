@@ -247,7 +247,7 @@ def validate_delta(delta: dict, state: dict, world=None) -> dict:
     out["date"] = str(out.get("date") or state["location"]["date"])
     out["month_delta"] = _clamp_int(out.get("month_delta"), floor=0, ceil=24)
 
-    # npcs：允许 AI 增/改 NPC 描述（dict 按 name 增量合并）
+    # npcs：完整结构化 NPC 档案（AI 可增/改，按 name 增量合并）
     npcs_in = out.get("npcs")
     if isinstance(npcs_in, dict):
         cleaned = {}
@@ -255,7 +255,14 @@ def validate_delta(delta: dict, state: dict, world=None) -> dict:
             if not isinstance(profile, dict):
                 continue
             cleaned[name] = {
-                "description": str(profile.get("description", "")),
+                "age": str(profile.get("age", "")),
+                "gender": str(profile.get("gender", "")),
+                "background": str(profile.get("background", profile.get("description", ""))),
+                "affection": str(profile.get("affection", "")),
+                "personality": [str(p) for p in (profile.get("personality") or [])],
+                "strength": str(profile.get("strength", "")),
+                "preferences": str(profile.get("preferences", "")),
+                "customNotes": str(profile.get("customNotes", "")),
                 "first_met": str(profile.get("first_met", "")),
             }
         out["npcs"] = cleaned

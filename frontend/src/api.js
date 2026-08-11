@@ -152,4 +152,6 @@ export const api = {
   deleteWorld: ({ world_id, client_id }) => postJson('/api/worlds/delete', { world_id, client_id }),
   updateNpcs: ({ session_id, client_id, npcs }) =>
     postJson('/api/update-npcs', { session_id, client_id, npcs }),
+  extractNpcProfiles: ({ session_id, npc_names, client_id, api_key }) =>
+    postJson('/api/extract-npc-profiles', { session_id, npc_names, client_id, api_key }, 30000),
 }

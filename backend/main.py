@@ -321,7 +321,32 @@ class LoadRequest(BaseModel):
 class UpdateNpcsRequest(BaseModel):
     session_id: str
     client_id: str | None = None
-    npcs: dict  # {name: {description: str}}
+    npcs: dict  # {name: {age, gender, background, ...}}
+
+
+class ExtractNpcProfilesRequest(BaseModel):
+    session_id: str
+    npc_names: list[str]
+    client_id: str | None = None
+    api_key: str | None = None  # BYOK: 服务端 key 不可用时玩家自带
+
+
+EXTRACT_NPC_PROMPT = (
+    "你是一个文字 RPG 的设定提取器。"
+    "根据游戏叙述，为以下 NPC 提取结构化情报。\n\n"
+    "【重要规则】\n"
+    "1. 仅根据上下文提取信息，不要编造。上下文找不到的信息留空字符串。\n"
+    "2. personality 是字符串数组（最多 5 个标签，每个 2-4 字）。\n"
+    "3. affection 以好感度数值或描述状态表示（如 45、友好、敌视）。\n"
+    "4. strength 为该角色在当前世界观下的实力描述（如 魂王、金丹期）。\n"
+    "5. background 为一句话概括身份/职业（如 赏金猎人、长安城铁匠）。\n"
+    "6. preferences 为喜好/厌恶摘要（如 贪财好色，最恨背叛）。\n"
+    "7. 玩家手动填写的备注（customNotes）拥有最高优先级——若已存在则保留不动。\n\n"
+    "返回 JSON 格式：{\"profiles\": { \"角色名\": { "
+    "\"age\": \"\", \"gender\": \"\", \"background\": \"\", "
+    "\"affection\": \"\", \"personality\": [], \"strength\": \"\", "
+    "\"preferences\": \"\" } } }"
+)
 
 
 def _sse(event: str, data: dict) -> str:
@@ -777,13 +802,102 @@ def update_npcs(req: UpdateNpcsRequest):
     for name, profile in req.npcs.items():
         if not isinstance(profile, dict):
             continue
-        desc = str(profile.get("description", ""))
+        ex = existing.get(name, {})
         existing[name] = {
-            "description": desc,
-            "first_met": str(profile.get("first_met", existing.get(name, {}).get("first_met", ""))),
+            "age": str(profile.get("age", ex.get("age", ""))),
+            "gender": str(profile.get("gender", ex.get("gender", ""))),
+            "background": str(profile.get("background", ex.get("background", profile.get("description", "")))),
+            "affection": str(profile.get("affection", ex.get("affection", ""))),
+            "personality": [str(p) for p in (profile.get("personality") or ex.get("personality") or [])],
+            "strength": str(profile.get("strength", ex.get("strength", ""))),
+            "preferences": str(profile.get("preferences", ex.get("preferences", ""))),
+            "customNotes": str(profile.get("customNotes", ex.get("customNotes", ""))),
+            "first_met": str(profile.get("first_met", ex.get("first_met", ""))),
         }
     sm.save_state(req.session_id, state, sess["history"])
     return {"ok": True}
+
+
+@app.post("/api/extract-npc-profiles")
+def extract_npc_profiles(req: ExtractNpcProfilesRequest):
+    """AI 提取 NPC 结构化情报：读取游戏上下文 → DeepSeek → 返回结构化档案。"""
+    try:
+        client = _client_for(req.api_key)
+    except RuntimeError:
+        raise HTTPException(400, "后端未配置 DeepSeek Key 且未提供玩家 Key，无法提取情报")
+    try:
+        sess = _load_session(req.session_id)
+    except HTTPException:
+        raise
+    state = sess["state"]
+    world = _resolve_world(state.get("meta", {}).get("world_id") or "douluo", None)
+    # 获取已有 npcs（保留 customNotes）
+    existing_npcs = state.get("npcs", {})
+    # 构建上下文：状态 + 最近 30 条历史
+    ctx_lines = [pb.state_summary(state, world), ""]
+    # 历史消息（只取最后 30 条互换记录）
+    for line in sess["history"][-30:]:
+        try:
+            e = json.loads(line)
+            role = e.get("role")
+            content = e.get("content", "")
+            if role == "user":
+                ctx_lines.append(f"玩家行动：{content}")
+            elif role == "assistant":
+                ctx_lines.append(f"叙述：{content}")
+        except json.JSONDecodeError:
+            continue
+    context = "\n".join(ctx_lines)
+    # 为每个 NPC 附带已有数据（避免重复提取）
+    npc_hints = []
+    for name in req.npc_names:
+        ex = existing_npcs.get(name, {})
+        if ex.get("customNotes"):
+            npc_hints.append(f"  {name}（已有备注：{ex['customNotes']}，请保留此备注）")
+    hint_text = "\n".join(npc_hints) if npc_hints else "(无已有数据)"
+    msgs = [
+        {"role": "system", "content": EXTRACT_NPC_PROMPT},
+        {"role": "user", "content": (
+            f"**【已有备注（必须保留）】**\n{hint_text}\n\n"
+            f"**【需要提取情报的 NPC】**\n{json.dumps(req.npc_names, ensure_ascii=False)}\n\n"
+            f"**【游戏上下文】**\n{context}"
+        )},
+    ]
+    # 非流式调用（复用 _call_settle 模式）
+    try:
+        resp = client.chat.completions.create(
+            model=MODEL, messages=msgs, temperature=0.3,
+            max_tokens=2000, response_format={"type": "json_object"},
+        )
+        text = resp.choices[0].message.content or "{}"
+        data = json.loads(text)
+    except Exception as e:
+        raise HTTPException(502, f"DeepSeek 调用失败：{_friendly_deepseek_error(e)}")
+    raw_profiles = data.get("profiles", {})
+    if not isinstance(raw_profiles, dict):
+        raise HTTPException(502, "AI 返回格式异常，请重试")
+    # 清洗并合并：保留已有 customNotes
+    profiles = {}
+    for name in req.npc_names:
+        raw = raw_profiles.get(name, {})
+        if not isinstance(raw, dict):
+            raw = {}
+        ex = existing_npcs.get(name, {})
+        profiles[name] = {
+            "age": str(raw.get("age", ex.get("age", ""))),
+            "gender": str(raw.get("gender", ex.get("gender", ""))),
+            "background": str(raw.get("background", ex.get("background", ""))),
+            "affection": str(raw.get("affection", ex.get("affection", ""))),
+            "personality": [str(p) for p in raw.get("personality", ex.get("personality", []))],
+            "strength": str(raw.get("strength", ex.get("strength", ""))),
+            "preferences": str(raw.get("preferences", ex.get("preferences", ""))),
+            "customNotes": str(ex.get("customNotes", "")),  # 保留玩家备注
+            "first_met": str(raw.get("first_met", ex.get("first_met", ""))),
+        }
+    # 写回 state
+    state.setdefault("npcs", {}).update(profiles)
+    sm.save_state(req.session_id, state, sess["history"])
+    return {"profiles": profiles}
 
 
 @app.post("/api/export")

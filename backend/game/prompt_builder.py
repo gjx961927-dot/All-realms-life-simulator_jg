@@ -163,19 +163,31 @@ def _douluo_summary(state: dict) -> str:
 
 
 def _npcs_summary(state: dict) -> str:
-    """NPC 角色档案摘要，供 AI 感知。"""
+    """NPC 角色档案摘要（完整结构化信息），供 AI 感知。"""
     npcs = state.get("npcs", {})
     if not npcs:
         return ""
     lines = ["", "【已知 NPC 角色档案】"]
     for name, prof in sorted(npcs.items()):
-        desc = prof.get("description", "")
-        first = prof.get("first_met", "")
-        if desc or first:
-            parts = [f"描述：{desc}"] if desc else []
-            if first:
-                parts.append(f"初遇：{first}")
-            lines.append(f"- {name}：{'；'.join(parts)}")
+        age = prof.get("age", "")
+        gender = prof.get("gender", "")
+        bg = prof.get("background", prof.get("description", ""))  # 兼容旧 description 字段
+        basic = f"{gender} {age}岁" if gender or age else ""
+        if bg:
+            basic = f"{basic} · {bg}" if basic else bg
+        lines.append(f"- {name}：{basic}" if basic else f"- {name}")
+        if prof.get("personality"):
+            lines.append(f"  性格：{'、'.join(prof['personality'])}")
+        if prof.get("strength"):
+            lines.append(f"  实力：{prof['strength']}")
+        if prof.get("affection"):
+            lines.append(f"  好感：{prof['affection']}")
+        if prof.get("preferences"):
+            lines.append(f"  喜好：{prof['preferences']}")
+        if prof.get("customNotes"):
+            lines.append(f"  ⚠️ 玩家备注（最高优先级）：{prof['customNotes']}")
+        if prof.get("first_met"):
+            lines.append(f"  初遇：{prof['first_met']}")
     return "\n".join(lines)
 
 
