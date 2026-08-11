@@ -125,6 +125,7 @@ def default_state(archive: dict[str, Any], world=None) -> dict[str, Any]:
             "world_name": world.get("name", "魂兽大陆") if isinstance(world, dict) else "魂兽大陆",
             "client_id": archive.get("client_id", ""),
         },
+        "npcs": {},   # NPC 角色档案 {name: {description: str, first_met: str}}
     }
     if t.get("rings"):
         state["soul_rings"] = []
@@ -245,4 +246,19 @@ def validate_delta(delta: dict, state: dict, world=None) -> dict:
     out["location"] = str(out.get("location") or state["location"]["place"])
     out["date"] = str(out.get("date") or state["location"]["date"])
     out["month_delta"] = _clamp_int(out.get("month_delta"), floor=0, ceil=24)
+
+    # npcs：允许 AI 增/改 NPC 描述（dict 按 name 增量合并）
+    npcs_in = out.get("npcs")
+    if isinstance(npcs_in, dict):
+        cleaned = {}
+        for name, profile in npcs_in.items():
+            if not isinstance(profile, dict):
+                continue
+            cleaned[name] = {
+                "description": str(profile.get("description", "")),
+                "first_met": str(profile.get("first_met", "")),
+            }
+        out["npcs"] = cleaned
+    else:
+        out.pop("npcs", None)
     return out

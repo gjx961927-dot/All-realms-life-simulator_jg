@@ -318,6 +318,12 @@ class LoadRequest(BaseModel):
     client_id: str | None = None
 
 
+class UpdateNpcsRequest(BaseModel):
+    session_id: str
+    client_id: str | None = None
+    npcs: dict  # {name: {description: str}}
+
+
 def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
@@ -752,6 +758,31 @@ def delete(req: SessionRequest):
     if d.exists():
         shutil.rmtree(d)
     _SESSIONS.pop(req.session_id, None)
+    return {"ok": True}
+
+
+@app.post("/api/update-npcs")
+def update_npcs(req: UpdateNpcsRequest):
+    """手动更新 NPC 角色设定（前端编辑后保存）。"""
+    try:
+        sm.check_owner(req.session_id, req.client_id)
+    except PermissionError:
+        raise HTTPException(403, "无权操作此存档")
+    try:
+        sess = _load_session(req.session_id)
+    except HTTPException:
+        raise
+    state = sess["state"]
+    existing = state.setdefault("npcs", {})
+    for name, profile in req.npcs.items():
+        if not isinstance(profile, dict):
+            continue
+        desc = str(profile.get("description", ""))
+        existing[name] = {
+            "description": desc,
+            "first_met": str(profile.get("first_met", existing.get(name, {}).get("first_met", ""))),
+        }
+    sm.save_state(req.session_id, state, sess["history"])
     return {"ok": True}
 
 

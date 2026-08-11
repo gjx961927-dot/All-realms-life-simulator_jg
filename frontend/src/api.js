@@ -150,4 +150,6 @@ export const api = {
   worlds: (client_id) => getJson(`/api/worlds?client_id=${encodeURIComponent(client_id || '')}`),
   buildWorld: (formData) => postForm('/api/worlds/build', formData, 180000),
   deleteWorld: ({ world_id, client_id }) => postJson('/api/worlds/delete', { world_id, client_id }),
+  updateNpcs: ({ session_id, client_id, npcs }) =>
+    postJson('/api/update-npcs', { session_id, client_id, npcs }),
 }

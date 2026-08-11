@@ -62,6 +62,9 @@ def _generic_summary(state: dict, world: dict) -> str:
     lines.append(f"道具：{state['inventory']}")
     if state["notes"]:
         lines.append(f"笔记：{state['notes']}")
+    npc_txt = _npcs_summary(state)
+    if npc_txt:
+        lines.append(npc_txt)
     return "\n".join(lines)
 
 
@@ -90,6 +93,7 @@ def _taishangfuli_summary(state: dict) -> str:
         f"道具：{state['inventory']}\n"
         f"笔记：{state['notes']}\n"
         f"游玩方向：{state['meta']['direction']} | 时间线绑定：{state['meta']['timeline_binding']}"
+        + _npcs_summary(state)
     )
 
 
@@ -111,6 +115,7 @@ def _wanwusheng_summary(state: dict) -> str:
         f"道具：{state['inventory']}\n"
         f"笔记：{state['notes']}\n"
         f"游玩方向：{state['meta']['direction']} | 时间线绑定：{state['meta']['timeline_binding']}"
+        + _npcs_summary(state)
     )
 
 
@@ -129,6 +134,7 @@ def _gebi_summary(state: dict) -> str:
         f"道具：{state['inventory']}\n"
         f"笔记：{state['notes']}\n"
         f"游玩方向：{state['meta']['direction']} | 时间线绑定：{state['meta']['timeline_binding']}"
+        + _npcs_summary(state)
     )
 
 
@@ -152,7 +158,25 @@ def _douluo_summary(state: dict) -> str:
         f"道具：{state['inventory']}\n"
         f"笔记：{state['notes']}\n"
         f"游玩方向：{state['meta']['direction']} | 时间线绑定：{state['meta']['timeline_binding']}"
+        + _npcs_summary(state)
     )
+
+
+def _npcs_summary(state: dict) -> str:
+    """NPC 角色档案摘要，供 AI 感知。"""
+    npcs = state.get("npcs", {})
+    if not npcs:
+        return ""
+    lines = ["", "【已知 NPC 角色档案】"]
+    for name, prof in sorted(npcs.items()):
+        desc = prof.get("description", "")
+        first = prof.get("first_met", "")
+        if desc or first:
+            parts = [f"描述：{desc}"] if desc else []
+            if first:
+                parts.append(f"初遇：{first}")
+            lines.append(f"- {name}：{'；'.join(parts)}")
+    return "\n".join(lines)
 
 
 def state_summary(state: dict, world: dict | None = None) -> str:

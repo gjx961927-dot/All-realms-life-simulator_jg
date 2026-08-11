@@ -6,6 +6,7 @@ import NarrativeStream from '../components/NarrativeStream.vue'
 import OptionsBar from '../components/OptionsBar.vue'
 import StatusPanel from '../components/StatusPanel.vue'
 import SavePanel from '../components/SavePanel.vue'
+import CharacterPanel from '../components/CharacterPanel.vue'
 
 function setState(state) {
   game.state = state
@@ -133,8 +134,9 @@ function onResume(payload) {
     <!-- 选项与输入 -->
     <OptionsBar @choose="submit" @undo="undo" />
 
-    <!-- 折叠状态栏 + 存档面板 -->
+    <!-- 折叠状态栏 + 角色设定 + 存档面板 -->
     <StatusPanel />
+    <CharacterPanel />
     <SavePanel @resume="onResume" />
   </div>
 </template>

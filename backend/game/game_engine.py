@@ -74,6 +74,12 @@ def apply_delta(state: dict, raw_delta: dict, world=None) -> dict:
         if note not in state["notes"]:
             state["notes"].append(note)
 
+    # npcs：增量合并（AI 只能增/改，不能删；删除由前端手动操作）
+    for name, profile in delta.get("npcs", {}).items():
+        existing = state.setdefault("npcs", {}).get(name, {})
+        merged = {**existing, **profile}
+        state["npcs"][name] = merged
+
     state["location"]["place"] = delta.get("location", state["location"]["place"])
     state["location"]["date"] = delta.get("date", state["location"]["date"])
     state["location"]["season"] = _guess_season(state["location"]["date"])

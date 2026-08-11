@@ -42,6 +42,7 @@ export const ui = reactive({
   view: 'home',       // home | create | review | game
   showStatus: false,  // 状态栏展开
   showSave: false,    // 存档面板
+  showCharacter: false,  // 角色设定面板
   busy: false,
   activationOpen: false,   // 订阅/激活弹窗
   activationMsg: '',       // 触发弹窗的原因提示（门禁 403 时的说明）
