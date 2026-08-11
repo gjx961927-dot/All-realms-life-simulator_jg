@@ -545,15 +545,15 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False,
                 rn = _strip_options_block("".join(retry_parts))
                 if len(rn) > len(narrative):
                     narrative = rn
-                    raw_text = "".join(retry_parts)
                 retries += 1
             # ①c 兜底：所有重试都失败时用模板叙述，保证前端不会出现"空文本 + 选项"
             if len(narrative) < NARRATIVE_MIN_CHARS:
+                place = state.get("location", {}).get("place", "未知地点")
+                name = state.get("character", {}).get("name", "你")
                 narrative = (
-                    f"你站在{state['location']['place']}，环顾四周。"
-                    f"微风轻拂，带来远处隐约的声响。你深吸一口气，等待着下一步的行动。"
+                    f"{name}站在{place}，环顾四周。"
+                    f"微风轻拂，带来远处隐约的声响。{name}深吸一口气，等待着下一步的行动。"
                 )
-                raw_text = narrative
                 yield _sse("text", {"content": narrative})
             # ② 结算：需完整叙述后才能算状态增量（失败自愈为 {}，不影响本回合结束）
             settle_msgs = build_settle_messages(state, turn_history, narrative, world)
@@ -568,39 +568,42 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False,
 
         options = _normalize_options(settle.get("options"))
 
-        # "后悔"快照：在 apply_delta 落账前保存上一回合的完整状态、历史与选项。
-        # 开场回合没有"上一回合"，不可撤销，故跳过。
-        if not opening:
-            sess["undo_stack"].append({
-                "state": deepcopy(state),
-                "history": list(base_history),
-                "options": list(sess["last_options"]),
+        try:
+            # "后悔"快照：在 apply_delta 落账前保存上一回合的完整状态、历史与选项。
+            # 开场回合没有"上一回合"，不可撤销，故跳过。
+            if not opening:
+                sess["undo_stack"].append({
+                    "state": deepcopy(state),
+                    "history": list(base_history),
+                    "options": list(sess["last_options"]),
+                })
+                sess["undo_stack"] = sess["undo_stack"][-UNDO_LIMIT:]
+
+            apply_delta(state, settle.get("state_delta") or {}, world)
+
+            # 注意：turn_history 来自闭包，这里只读；写入用新变量，避免遮蔽闭包变量
+            new_history = turn_history + [json.dumps({"role": "assistant", "content": narrative}, ensure_ascii=False)]
+            # 持久化最后选项，供"继续游戏"恢复
+            state["meta"]["last_options"] = options
+            sess["last_options"] = options
+            sess["history"] = new_history
+            sess["state"] = state
+            # 回合记录：文字不丢——每次生成完压进 turns，前端回放完整叙述
+            sess["turns"].append({
+                "narrative": narrative,
+                "options": options,
+                "notes": settle.get("notes", []),
+                "event": settle.get("event", ""),
+                "choice": None if opening else player_action,
             })
-            sess["undo_stack"] = sess["undo_stack"][-UNDO_LIMIT:]
+            sm.save_turns(session_id, sess["turns"], sess["undo_stack"])
+            # 每回合同步落盘 state.json/history.jsonl，冷启动恢复时才不会拿到旧状态、
+            # 旧历史去配新回合记录（否则 /api/resume 显示的回合与后续生成的账本不一致）。
+            sm.save_state(session_id, state, new_history)
+        except Exception as e:
+            yield _sse("error", {"message": f"回合保存失败：{_friendly_err(e)}"})
+            return
 
-        apply_delta(state, settle.get("state_delta") or {}, world)
-
-        # 注意：turn_history 来自闭包，这里只读；写入用新变量，避免遮蔽闭包变量
-        new_history = turn_history + [json.dumps({"role": "assistant", "content": narrative}, ensure_ascii=False)]
-        # 持久化最后选项，供"继续游戏"恢复
-        state["meta"]["last_options"] = options
-        sess["last_options"] = options
-        sess["history"] = new_history
-        sess["state"] = state
-        # 回合记录：文字不丢——每次生成完压进 turns，前端回放完整叙述。
-        # 存储 raw_text：前端自己的 stripOptionsBlock 会处理显示，但这里保留原始流式文本
-        # 避免 resume 时二次 stripping 导致内容丢失。
-        sess["turns"].append({
-            "narrative": narrative,  # stripped 版本（用于历史/AI 上下文）
-            "options": options,
-            "notes": settle.get("notes", []),
-            "event": settle.get("event", ""),
-            "choice": None if opening else player_action,
-        })
-        sm.save_turns(session_id, sess["turns"], sess["undo_stack"])
-        # 每回合同步落盘 state.json/history.jsonl，冷启动恢复时才不会拿到旧状态、
-        # 旧历史去配新回合记录（否则 /api/resume 显示的回合与后续生成的账本不一致）。
-        sm.save_state(session_id, state, new_history)
         # 订阅门禁：未激活玩家完成一个回合记一次免费试玩（激活期内自动跳过）。
         # 试玩计次尽力而为：登记表写失败不应拖垮本回合，故吞掉异常。
         try:
@@ -610,7 +613,10 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False,
 
         # 每 10 回合自动存档（带上回合记录）
         if state["meta"]["turn"] % 10 == 0:
-            sm.create_savepoint(session_id, state, new_history, sess["turns"])
+            try:
+                sm.create_savepoint(session_id, state, new_history, sess["turns"])
+            except Exception:
+                pass
 
         yield _sse("delta", {
             "state": state,
