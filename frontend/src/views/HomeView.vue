@@ -18,6 +18,7 @@ const deleting = ref('')        // 正在删除的世界 id
 const exporting = ref(false)
 const dataMsg = ref('')
 const dataMsgType = ref('ok')  // 'ok' | 'err'
+const refreshing = ref(false)
 
 const statusText = computed(() => {
   if (entitlement.loading) return '加载中…'
@@ -108,6 +109,20 @@ async function importData(e) {
     dataMsgType.value = 'err'
   }
   e.target.value = ''
+}
+
+async function refreshPage() {
+  if (refreshing.value) return
+  refreshing.value = true
+  try {
+    await loadWorlds()
+    try { const d = await api.saves(clientId()); sessions.value = d.saves || [] } catch {}
+    dataMsg.value = '页面已刷新'
+    dataMsgType.value = 'ok'
+  } catch {
+    dataMsg.value = '刷新失败'
+    dataMsgType.value = 'err'
+  } finally { refreshing.value = false }
 }
 
 function sessionLabel(s) {
@@ -223,6 +238,10 @@ onMounted(async () => {
             📤 导入恢复
             <input type="file" accept=".json" @change="importData" class="hidden" />
           </label>
+          <button @click="refreshPage" :disabled="refreshing"
+            class="text-xs text-stone-400 hover:text-amber-300 transition disabled:opacity-40">
+            {{ refreshing ? '⏳' : '🔄' }} 刷新页面
+          </button>
         </div>
         <p class="text-[11px] text-stone-600 mt-1">定期导出备份，浏览器清缓存后可导入恢复</p>
         <p v-if="dataMsg" :class="[
