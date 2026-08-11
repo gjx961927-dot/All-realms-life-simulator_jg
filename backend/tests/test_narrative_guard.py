@@ -146,6 +146,75 @@ def test_bounded_retry_when_retry_also_degenerate(M, monkeypatch):
     assert options                             # 结算兜底选项仍在
 
 
+# ── 剥选项块自愈（"纯选项清单"叙述）─────────────────────────
+def test_strip_options_block_removes_marker_block():
+    """【选项】标记后的整段被剥掉，正文保留。"""
+    text = "晨光洒进大殿，你缓步上前。\n【选项】\nA. 去修炼\nB. 去秘境"
+    assert main._strip_options_block(text) == "晨光洒进大殿，你缓步上前。"
+
+
+def test_strip_options_block_removes_trailing_option_lines():
+    """无【选项】标记时，结尾连排 ≥2 行选项被剥掉。"""
+    text = "你站在山门前。\nA. 进山\nB. 绕路\nC. 问路"
+    assert main._strip_options_block(text) == "你站在山门前。"
+
+
+def test_strip_options_block_keeps_prose_untouched():
+    text = "晨光洒进大殿，玄机真人正看着你。"
+    assert main._strip_options_block(text) == text
+
+
+def test_options_only_narrative_triggers_retry(M, monkeypatch):
+    """整段是选项清单（>30 字，旧长度自愈不触发）→ 剥完为空 → 纠偏重试，存正文。"""
+    opts_only = "A. 去藏经阁查玉牌\nB. 向玄机真人请教\nC. 独自闭关修炼\nD. 下山历练"
+    calls = {"n": 0}
+
+    def fake_stream(messages, api_key=None, flush=48, max_tokens=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            yield opts_only
+        else:
+            yield _PROSE
+
+    monkeypatch.setattr(M, "_stream_narrative", fake_stream)
+    monkeypatch.setattr(M, "_call_settle", _fake_settle)
+    _new_session(M)
+
+    narrative, options, error = _run_turn_sse(M, opening=True)
+
+    assert calls["n"] == 2                      # 剥完为空 → 触发重试
+    assert error is None
+    sess = M._SESSIONS["s1"]
+    assert json.loads(sess["history"][-1])["content"] == _PROSE  # 入库的是正文
+    assert sess["turns"][-1]["narrative"] == _PROSE
+    assert options
+
+
+def test_prose_with_options_stored_clean(M, monkeypatch):
+    """正文 + 【选项】→ 入库剥掉选项，只留干净正文；正文足长不重试。"""
+    prose = "晨光洒进大殿，你缓步上前，向端坐的玄机真人深深行礼。殿内香炉青烟袅袅，他缓缓开口。"
+    mixed = f"{prose}\n【选项】\nA. 上前行礼\nB. 环顾四周"
+    calls = {"n": 0}
+
+    def fake_stream(messages, api_key=None, flush=48, max_tokens=None):
+        calls["n"] += 1
+        yield mixed
+
+    monkeypatch.setattr(M, "_stream_narrative", fake_stream)
+    monkeypatch.setattr(M, "_call_settle", _fake_settle)
+    _new_session(M)
+
+    narrative, options, error = _run_turn_sse(M, opening=True)
+
+    assert calls["n"] == 1                      # 正文足长，不重试
+    assert error is None
+    assert options
+    stored = M._SESSIONS["s1"]["turns"][-1]["narrative"]
+    assert stored == prose
+    assert "【选项】" not in stored
+    assert "上前行礼" not in stored
+
+
 # ── 提示词防占位词 ─────────────────────────────────────
 def test_build_narrative_messages_forbids_placeholder():
     world = worlds.get_world("douluo")

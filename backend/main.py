@@ -361,6 +361,31 @@ def _call_settle(messages: list[dict], api_key: str | None = None) -> dict:
     return settle
 
 
+def _strip_options_block(text: str) -> str:
+    """去掉叙述末尾的选项块（【选项】标记段 或 结尾连排的选项行），与前端 stripOptionsBlock 一致。
+
+    模型可能按规则书在正文后附选项；正文照常入库，选项由结算 JSON 的 options 提供。
+    用于：叙述自愈的判空基准（整段是选项清单时剥完为空 → 触发重试），以及历史/结算的干净正文。
+    """
+    t = (text or "").replace("\r\n", "\n")
+    idx = t.rfind("【选项】")
+    if idx >= 0:
+        t = t[:idx]
+    lines = t.split("\n")
+    while lines and not lines[-1].strip():
+        lines.pop()
+    tail = 0
+    for i in range(len(lines) - 1, -1, -1):
+        s = lines[i].strip()
+        if len(s) >= 2 and s[0] in "ABCDabcd" and s[1] in ".、．":
+            tail += 1
+        else:
+            break
+    if tail >= 2:
+        lines = lines[:-tail]
+    return "\n".join(lines).strip()
+
+
 def _normalize_options(raw) -> list[dict]:
     """结算选项规范化：保证 label/text/recommended 三字段，且恰有一个系统推荐。
 
@@ -434,20 +459,23 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False,
             for piece in _stream_narrative(msgs, api_key, max_tokens=tier["max_tokens"]):
                 parts.append(piece)
                 yield _sse("text", {"content": piece})
-            narrative = "".join(parts)
-            # ①b 自愈：叙述退化（过短/占位词，如"叙述。"）时，带纠偏指令重试一次，保证正文必达。
-            # 只重发叙述、不重放结算；占位文本不入历史，落账用重试后的完整正文。
-            if len(narrative.strip()) < NARRATIVE_MIN_CHARS and msgs and msgs[-1].get("role") == "user":
+            # 入库/结算用"剥掉选项块后的正文"：选项由结算 JSON 的 options 提供，叙述里再带一份
+            # 会被前端剥掉；若整段只有选项清单，剥完为空——这就是"只有选项没文字"的残留根因。
+            narrative = _strip_options_block("".join(parts))
+            # ①b 自愈：正文退化（过短/占位词，如"叙述。"；或整段是选项清单，剥完只剩空壳）时，
+            # 带纠偏指令重试一次，保证正文必达。只重发叙述、不重放结算；占位文本不入历史。
+            if len(narrative) < NARRATIVE_MIN_CHARS and msgs and msgs[-1].get("role") == "user":
                 nudge = (msgs[-1]["content"] +
-                         "\n\n（你刚才的输出过于简短，像是占位符而非叙述正文。请忽略刚才那一句，"
-                         "重新完整地写一段连贯的叙述：包含场景、人物、行动与对白，写足本回合的字数要求。）")
+                         "\n\n（你刚才的输出不是合格的叙述正文——它过短、像是占位符，或者只是一份选项清单。"
+                         "请忽略刚才那一句，重新完整地写一段连贯的叙述：包含场景、人物、行动与对白，"
+                         "写足本回合的字数要求。正文是故事本身，不要列选项清单。）")
                 msgs[-1] = {**msgs[-1], "content": nudge}
                 parts2 = []
                 for piece in _stream_narrative(msgs, api_key, max_tokens=tier["max_tokens"]):
                     parts2.append(piece)
                     yield _sse("text", {"content": piece})
-                n2 = "".join(parts2)
-                if len(n2.strip()) > len(narrative.strip()):
+                n2 = _strip_options_block("".join(parts2))
+                if len(n2) > len(narrative):
                     narrative = n2
             # ② 结算：需完整叙述后才能算状态增量（失败自愈为 {}，不影响本回合结束）
             settle_msgs = build_settle_messages(state, turn_history, narrative, world)
