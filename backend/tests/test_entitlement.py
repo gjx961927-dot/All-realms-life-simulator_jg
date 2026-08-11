@@ -195,10 +195,10 @@ def test_verify_past_code_within_window_succeeds(client):
 
 
 def test_verify_edge_of_window(client):
-    """码日期 + 29 天（窗口最后一天）仍可激活；码日期 + 30 天被拒。"""
-    ok_last, _, _ = main._verify_code(_code(-29))  # 29 天前 = 窗口最后一天（含）
+    """码日期 + 30 天（窗口最后一天，含）仍可激活；码日期 + 31 天被拒。"""
+    ok_last, _, _ = main._verify_code(_code(-30))  # 30 天前 = 窗口最后一天
     assert ok_last is True
-    ok_expired, _, _ = main._verify_code(_code(-30))  # 30 天前 = 刚好过期
+    ok_expired, _, _ = main._verify_code(_code(-31))  # 31 天前 = 刚好过期
     assert ok_expired is False
 
 

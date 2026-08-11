@@ -150,11 +150,21 @@ def _verify_code(code: str) -> tuple[bool, str | None, str | None]:
         return False, None, "激活码无效。请核对后重试，或联系站长补发。"
     today = _cn_now().date()
     # 构造码对应日期的完整 date（跨年场景：今天 1/5 但码是 12/25 → 取去年 12/25）
-    code_date = date(today.year, mm, dd)
+    try:
+        code_date = date(today.year, mm, dd)
+    except ValueError:
+        # 非闰年 02-29 无法构造 → 回落去年（去年是闰年则存在，否则拒绝）
+        try:
+            code_date = date(today.year - 1, mm, dd)
+        except ValueError:
+            return False, None, "激活码无效。请核对后重试，或联系站长补发。"
     if code_date > today:
-        code_date = date(today.year - 1, mm, dd)
+        try:
+            code_date = date(today.year - 1, mm, dd)
+        except ValueError:
+            return False, None, "激活码无效。请核对后重试，或联系站长补发。"
     window_end = code_date + timedelta(days=SUB_DAYS)
-    if today < code_date or today >= window_end:
+    if today < code_date or today > window_end:
         # 只提示"码不对"，不透露这个码对应哪一天——避免激活码隐私泄漏。
         return False, None, "激活码错误或已过期，请核对后重试。"
     until = (datetime.combine(window_end, datetime.min.time())
