@@ -112,13 +112,17 @@ def create_savepoint(session_id: str, state: dict, history: list[str],
     }
 
 
-def list_sessions() -> list[dict]:
+def list_sessions(client_id: str | None = None) -> list[dict]:
     out = []
     if SAVES_DIR.exists():
         for d in SAVES_DIR.iterdir():
             p = d / "state.json"
             if d.is_dir() and p.exists():
                 st = json.loads(p.read_text(encoding="utf-8"))
+                # 按 client_id 隔离：已标记归属的存档只对拥有者可见
+                owner = st.get("meta", {}).get("client_id", "")
+                if client_id and owner and owner != client_id:
+                    continue
                 out.append({
                     "session_id": d.name,
                     "name": st["character"]["name"],
@@ -128,6 +132,19 @@ def list_sessions() -> list[dict]:
                     "date": st["location"]["date"],
                 })
     return sorted(out, key=lambda x: x["session_id"], reverse=True)
+
+
+def check_owner(session_id: str, client_id: str | None) -> None:
+    """验证存档归属：已标记 owner 的会话只允许拥有者操作。client_id 为空则放行（兼容旧调用）。"""
+    if not client_id:
+        return
+    try:
+        st = json.loads((session_dir(session_id) / "state.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    owner = st.get("meta", {}).get("client_id", "")
+    if owner and owner != client_id:
+        raise PermissionError("无权操作此存档")
 
 
 def load_savepoint(savepoint_id: str) -> dict:

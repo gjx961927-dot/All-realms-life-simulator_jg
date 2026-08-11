@@ -1,7 +1,7 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import { api } from '../api'
-import { ui, game, setGameState } from '../store'
+import { ui, game, setGameState, clientId } from '../store'
 
 const emit = defineEmits(['resume'])
 const saves = ref([])
@@ -11,7 +11,7 @@ const exporting = ref(null)  // 正在导出的 session_id，防双击重复下�
 
 async function refresh() {
   try {
-    const d = await api.saves()
+    const d = await api.saves(clientId())
     saves.value = d.saves || []
   } catch (e) { msg.value = e.message }
 }

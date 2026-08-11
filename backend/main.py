@@ -300,6 +300,7 @@ class ActRequest(BaseModel):
 
 class SessionRequest(BaseModel):
     session_id: str
+    client_id: str | None = None
 
 
 class ActivateRequest(BaseModel):
@@ -314,6 +315,7 @@ class EntitlementRequest(BaseModel):
 
 class LoadRequest(BaseModel):
     savepoint_id: str
+    client_id: str | None = None
 
 
 def _sse(event: str, data: dict) -> str:
@@ -568,8 +570,8 @@ def health():
 
 
 @app.get("/api/saves")
-def list_saves():
-    return {"saves": sm.list_sessions()}
+def list_saves(client_id: str | None = None):
+    return {"saves": sm.list_sessions(client_id=client_id)}
 
 
 @app.post("/api/new-game")
@@ -580,6 +582,7 @@ def new_game(req: NewGameRequest):
     archive = req.archive
     archive["session_id"] = session_id
     archive["created_at"] = _cn_now().isoformat()
+    archive["client_id"] = req.client_id or ""
     state = default_state(archive, world)
     sm.save_state(session_id, state, [])
     sm.save_turns(session_id, [], [])
@@ -656,6 +659,10 @@ def entitlement(req: EntitlementRequest):
 @app.post("/api/resume")
 def resume(req: SessionRequest):
     """继续游戏：返回最新状态、回合记录与当前选项（不调 AI）。"""
+    try:
+        sm.check_owner(req.session_id, req.client_id)
+    except PermissionError:
+        raise HTTPException(403, "无权操作此存档")
     sess = _load_session(req.session_id)
     state = sess["state"]
     # 上一条 assistant 叙述（兼容旧字段）
@@ -677,6 +684,10 @@ def resume(req: SessionRequest):
 @app.post("/api/undo")
 def undo(req: SessionRequest):
     """"后悔"：退回上一回合。弹出快照栈，还原状态/历史/选项，不调 AI。"""
+    try:
+        sm.check_owner(req.session_id, req.client_id)
+    except PermissionError:
+        raise HTTPException(403, "无权操作此存档")
     sess = _load_session(req.session_id)
     if not sess["undo_stack"]:
         raise HTTPException(400, "没有可撤销的回合")
@@ -696,6 +707,10 @@ def undo(req: SessionRequest):
 
 @app.post("/api/save")
 def save(req: SessionRequest):
+    try:
+        sm.check_owner(req.session_id, req.client_id)
+    except PermissionError:
+        raise HTTPException(403, "无权操作此存档")
     sess = _load_session(req.session_id)
     state, history = sess["state"], sess["history"]
     sp = sm.create_savepoint(req.session_id, state, history, sess["turns"])
@@ -710,6 +725,10 @@ def load(req: LoadRequest):
     except ValueError:
         raise HTTPException(400, "非法存档点 id")
     sid = req.savepoint_id.split("-")[0]
+    try:
+        sm.check_owner(sid, req.client_id)
+    except PermissionError:
+        raise HTTPException(403, "无权操作此存档")
     # 存档点恢复回合记录；撤销栈无法回放，置空（后悔从当前回合重新开始积累）
     _SESSIONS[sid] = _new_session(data["state"], data["history"], {},
                                   turns=data.get("turns", []), undo_stack=[])
@@ -722,6 +741,10 @@ def load(req: LoadRequest):
 
 @app.post("/api/delete")
 def delete(req: SessionRequest):
+    try:
+        sm.check_owner(req.session_id, req.client_id)
+    except PermissionError:
+        raise HTTPException(403, "无权操作此存档")
     try:
         d = sm.session_dir(req.session_id)
     except ValueError:
@@ -736,9 +759,12 @@ def delete(req: SessionRequest):
 def export(req: SessionRequest):
     """导出剧情：把一段旅程的叙述历史整理成 Markdown 小说（可下载、可分享）。
 
-    纯本地读操作、无 AI 调用，不设订阅门禁——免费试玩期的玩家也能把玩过
-    的剧情导出留念。
+    纯本地读操作、无 AI 调用，不设订阅门禁——免费试玩期的玩家也能把玩过的剧情导出留念。
     """
+    try:
+        sm.check_owner(req.session_id, req.client_id)
+    except PermissionError:
+        raise HTTPException(403, "无权操作此存档")
     sess = _load_session(req.session_id)
     return exporter.build_novel_markdown(sess["state"], sess["turns"])
 

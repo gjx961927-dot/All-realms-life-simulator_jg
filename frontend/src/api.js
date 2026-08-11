@@ -131,7 +131,7 @@ async function postJson(url, body, timeoutMs = 15000) {
 
 export const api = {
   health: () => fetch('/api/health').then(parseJson),
-  saves: () => fetch('/api/saves').then(parseJson),
+  saves: (client_id) => fetch(`/api/saves?client_id=${encodeURIComponent(client_id || '')}`).then(parseJson),
   save: (session_id) =>
     fetch('/api/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id }) }).then(parseJson),
   resume: (session_id) =>

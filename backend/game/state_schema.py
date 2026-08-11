@@ -123,6 +123,7 @@ def default_state(archive: dict[str, Any], world=None) -> dict[str, Any]:
             "created_at": archive.get("created_at", ""),
             "world_id": (world.get("id") if isinstance(world, dict) else world) or "douluo",
             "world_name": world.get("name", "魂兽大陆") if isinstance(world, dict) else "魂兽大陆",
+            "client_id": archive.get("client_id", ""),
         },
     }
     if t.get("rings"):
