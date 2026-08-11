@@ -235,6 +235,10 @@ _SESSIONS: dict[str, dict] = {}
 # 撤销栈上限：最多可连续"后悔" 20 回合，防止无界膨胀
 UNDO_LIMIT = 20
 
+# 叙述正文下限：低于此长度视为生成退化（如模型只吐出"叙述。"占位词），触发带纠偏的一次重试。
+# 真实正文几乎不会低于该值（各档位字数要求最低 120 字起），故误触发概率极低、成本可忽略。
+NARRATIVE_MIN_CHARS = 30
+
 
 def _new_session(state: dict, history: list, archive: dict,
                  turns: list | None = None, undo_stack: list | None = None) -> dict:
@@ -412,6 +416,20 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False,
                 parts.append(piece)
                 yield _sse("text", {"content": piece})
             narrative = "".join(parts)
+            # ①b 自愈：叙述退化（过短/占位词，如"叙述。"）时，带纠偏指令重试一次，保证正文必达。
+            # 只重发叙述、不重放结算；占位文本不入历史，落账用重试后的完整正文。
+            if len(narrative.strip()) < NARRATIVE_MIN_CHARS and msgs and msgs[-1].get("role") == "user":
+                nudge = (msgs[-1]["content"] +
+                         "\n\n（你刚才的输出过于简短，像是占位符而非叙述正文。请忽略刚才那一句，"
+                         "重新完整地写一段连贯的叙述：包含场景、人物、行动与对白，写足本回合的字数要求。）")
+                msgs[-1] = {**msgs[-1], "content": nudge}
+                parts2 = []
+                for piece in _stream_narrative(msgs, api_key, max_tokens=tier["max_tokens"]):
+                    parts2.append(piece)
+                    yield _sse("text", {"content": piece})
+                n2 = "".join(parts2)
+                if len(n2.strip()) > len(narrative.strip()):
+                    narrative = n2
             # ② 结算：需完整叙述后才能算状态增量（失败自愈为 {}，不影响本回合结束）
             settle_msgs = build_settle_messages(state, turn_history, narrative, world)
             settle = _call_settle(settle_msgs, api_key)

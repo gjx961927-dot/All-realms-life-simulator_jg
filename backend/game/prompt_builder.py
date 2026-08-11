@@ -225,7 +225,12 @@ def build_narrative_messages(state: dict, history: list[str], player_action: str
     msgs = [{"role": "system", "content": system_prompt(world)}]
     msgs.append({"role": "system", "content": "【当前状态】\n" + state_summary(state, world)})
     msgs.extend(_history_messages(history))
-    user = f"【你的行动】\n{player_action}\n\n（请按叙述规则续写世界，结尾给出选项）"
+    user = (
+        f"【你的行动】\n{player_action}\n\n"
+        "请按叙述规则续写世界。正文必须是一段连贯的叙述文字（场景、人物、行动、对白），"
+        "至少 120 字；严禁把'叙述'、'……'等占位词或纯粹的选项清单当作正文——"
+        "本轮的 3-4 个行动选项由结算引擎在本回合稍后单独生成，你只需把正文写足写好。"
+    )
     msgs.append({"role": "user", "content": _append_length_hint(user, chars)})
     return msgs
 
@@ -240,6 +245,8 @@ def build_opening_messages(state: dict, archive: dict, chars: int | None = None,
             f"新玩家已创建角色，档案卡：{json.dumps(archive, ensure_ascii=False)}。\n"
             "请写出这场魂兽大陆之行的开场白：交代当前地点、季节、出场人物或氛围，"
             "让玩家感受到自己是谁、身在何处，结尾给出 3-4 个行动选项。"
+            "正文必须是一段连贯的叙述文字，严禁把'叙述'、'……'等占位词或纯粹的选项清单"
+            "当作正文——本轮的 3-4 个行动选项由结算引擎在本回合稍后单独生成，你只需写足正文。"
             "若玩家选择的是原创/穿越/重生身份，请在叙述中自然体现。\n"
             "请以【地点·场景·季节·时段】开头。"
         )
@@ -247,7 +254,9 @@ def build_opening_messages(state: dict, archive: dict, chars: int | None = None,
         user = (
             f"新玩家已创建角色，档案卡：{json.dumps(archive, ensure_ascii=False)}。\n"
             f"请写出这场{world.get('name', '未知世界')}之行的开场白：交代当前地点、季节、"
-            "出场人物或氛围，让玩家感受到自己是谁、身在何处，结尾给出 3-4 个行动选项。\n"
+            "出场人物或氛围，让玩家感受到自己是谁、身在何处。正文必须是一段连贯的叙述文字，"
+            "至少 120 字；严禁把'叙述'、'……'等占位词或纯粹的选项清单当作正文——"
+            "本轮的 3-4 个行动选项由结算引擎在本回合稍后单独生成，你只需把正文写足写好。\n"
             "请以【地点·场景·季节·时段】开头。"
         )
     msgs.append({"role": "user", "content": _append_length_hint(user, chars)})
