@@ -100,11 +100,11 @@ export const entitlement = reactive({
   paidUntil: '',          // 订阅到期日（iso）
   trialUsed: 0,           // 已消耗免费试玩回合
   trialLimit: 5,          // 免费试玩总回合（后端下发的实际值）
-  subscriptionCode: '',   // 激活码（当天领到的码，当天激活）
+  subscriptionCode: '',   // 激活码（领到后在对应日起 30 天内激活即可）
   loading: false,
 })
 
-// 激活码存服务器码池：一个码对应一个日期，只有当天能激活；激活后 30 天有效。
+// 激活码存服务器码池：一个码对应一个日期，对应日起 30 天内可激活；到期日为对应日 + 30 天。
 // 前端把它存到本机 localStorage，随核心请求一起发送；激活成功后后端登记到期日镜像。
 // 同一天内换设备 / 清浏览器缓存 = 重新输入同一个码即可恢复订阅。
 export function getSubscriptionCode() {
