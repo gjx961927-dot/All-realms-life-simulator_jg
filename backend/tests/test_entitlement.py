@@ -1,9 +1,9 @@
 """"订阅门禁（微信收款 · 服务器端码池）端到端测试。
 
-码池：每个码对应一年中的一个日子（MM-DD，每年循环复用），只有当天能激活；
-激活后从今天起 SUB_DAYS 天有效。测试用 fixture 在临时目录写一份码池
-（今天-5 ~ 今天+60，每日子一个确定性测试码），再验证当天激活 / 非当天拒绝 /
-无效码 / 循环复用 / 闰日补全 / 试玩门禁 / 镜像持久化等行为。
+码池：每个码对应一年中的一个日子（MM-DD，每年循环复用），从对应日起 SUB_DAYS
+天内任意一天都能激活；订阅到期固定为"对应日 + SUB_DAYS 天"。测试用 fixture
+在临时目录写一份码池（今天-35 ~ 今天+60，每日子一个确定性测试码），再验证
+窗口内激活 / 窗口外拒绝 / 无效码 / 循环复用 / 闰日补全 / 试玩门禁 / 镜像持久化等行为。
 
 TestClient + monkeypatch 把两次 LLM 调用替换为固定返回，不触网、不耗额度。
 """
@@ -36,8 +36,8 @@ def _fake_settle(messages, api_key=None):
     }
 
 
-# 测试码池范围：今天-5 ~ 今天+60，每日期一个确定性测试码
-_RANGE_LO, _RANGE_HI = -5, 60
+# 测试码池范围：今天-35 ~ 今天+60，每日期一个确定性测试码（覆盖 30 天窗口边界）
+_RANGE_LO, _RANGE_HI = -35, 60
 
 
 def _seed_code(days: int) -> str:
@@ -148,31 +148,77 @@ def test_wrong_date_error_does_not_leak_code_date(client):
 def test_today_follows_beijing_not_utc(monkeypatch, tmp_path):
     """服务器跑 UTC 时，北京 0:00-8:00 已进入新的一天：'今天'必须按北京墙钟算。
 
-    同一时刻 UTC 仍停在 8/10、北京已是 8/11 —— 旧逻辑用 datetime.now()（UTC）会把
-    8/11 的码拒成"今天 8/10"；改用 _cn_now() 后 8/11 的码应能正常激活。
+    同一时刻 UTC 仍停在 8/10、北京已是 8/11 —— 8/11 的码应能正常激活（今天码），
+    8/10 的码在 30 天窗口内也应能激活（昨天码）——旧逻辑只有今天码有效。
+    31 天前的码在窗口外应被拒。
     """
     monkeypatch.setattr(sm, "SAVES_DIR", tmp_path)
     monkeypatch.setattr(sm, "ACTIVATIONS_PATH", tmp_path / "activations.json")
     monkeypatch.setattr(activation_codes, "CODES_PATH", tmp_path / "activation_codes.json")
-    activation_codes.save_codes({"08-10": "CN-1010-CODE", "08-11": "CN-1111-CODE"})
+    activation_codes.save_codes({"07-05": "CN-0505-OLD", "08-10": "CN-1010-CODE", "08-11": "CN-1111-CODE"})
     # 服务器系统时刻（UTC）= 2026-08-10 16:30；同一时刻北京 = 2026-08-11 00:30
     bj_now = datetime(2026, 8, 11, 0, 30)
     monkeypatch.setattr(main, "_cn_now", lambda: bj_now)
 
+    # 今天的码：窗口从今天开始 → 激活成功
     ok, until, _ = main._verify_code("CN-1111-CODE")
     assert ok is True
     assert until is not None
     exp_day = (datetime(2026, 8, 11) + timedelta(days=main.SUB_DAYS)).strftime("%Y-%m-%d")
-    assert until.startswith(exp_day)   # 到期日从北京"今天"算起
+    assert until.startswith(exp_day)   # 到期日锚定码日期 08-11 + 30 = 09-10
 
-    ok2, _, _ = main._verify_code("CN-1010-CODE")
-    assert ok2 is False
+    # 昨天的码：仍在 30 天窗口内 → 激活成功，到期日锚定码日期（08-10 + 30 = 09-09）
+    ok2, until2, _ = main._verify_code("CN-1010-CODE")
+    assert ok2 is True
+    assert until2 is not None
+    exp_day2 = (datetime(2026, 8, 10) + timedelta(days=main.SUB_DAYS)).strftime("%Y-%m-%d")
+    assert until2.startswith(exp_day2)
+
+    # 31 天前的码（07-05）：在 30 天窗口之外 → 拒绝
+    ok3, _, _ = main._verify_code("CN-0505-OLD")
+    assert ok3 is False
 
 
-def test_verify_past_code_rejected(client):
-    ok, _, err = main._verify_code(_code(-1))  # 昨天的码今天不能激活
+def test_verify_code_outside_window_rejected(client):
+    ok, _, err = main._verify_code(_code(-31))  # 31 天前的码，在 30 天窗口之外
     assert ok is False
     assert err
+
+
+def test_verify_past_code_within_window_succeeds(client):
+    """昨天的码在 30 天窗口内 → 激活成功，到期锚定码日期而非今天。"""
+    ok, until, err = main._verify_code(_code(-1))
+    assert ok is True
+    assert err is None
+    # 到期 = 码日期 + 30，即 (today-1) + 30 = today+29
+    assert until == _expiry_end(-1)
+
+
+def test_verify_edge_of_window(client):
+    """码日期 + 29 天（窗口最后一天）仍可激活；码日期 + 30 天被拒。"""
+    ok_last, _, _ = main._verify_code(_code(-29))  # 29 天前 = 窗口最后一天（含）
+    assert ok_last is True
+    ok_expired, _, _ = main._verify_code(_code(-30))  # 30 天前 = 刚好过期
+    assert ok_expired is False
+
+
+def test_activate_past_code_in_window_succeeds(client):
+    """昨天的码通过 /api/activate 激活成功，paid_until 锚定码日期。"""
+    r = client.post("/api/activate", json={"code": _code(-1), "client_id": "dev"})
+    assert r.status_code == 200
+    d = r.json()
+    assert d["paid"] is True
+    assert d["paid_until"] == _expiry_end(-1)
+
+
+def test_new_device_with_past_code_in_window(client):
+    """浏览器清空 / 新设备：在窗口期内带着旧码也能玩。"""
+    # dev 激活码后不写 paid_until（模拟：只用码传递，不靠镜像）
+    r = client.post("/api/activate", json={"code": _code(0), "client_id": "dev"})
+    assert r.status_code == 200
+    # 另一台设备 new_device 在窗口内带着同一个码 → 直接放行
+    delta = _new_game(client, sid="s2", cid="new_device", code=_code(0))
+    assert delta is not None
 
 
 def test_code_recycles_yearly(client):
@@ -239,8 +285,8 @@ def test_activate_future_code_rejected_400(client):
     assert not re.search(r"\d+月\d+号", r.json()["detail"])   # 不泄露码的日期
 
 
-def test_activate_past_code_rejected_400(client):
-    r = client.post("/api/activate", json={"code": _code(-1), "client_id": "dev"})
+def test_activate_code_outside_window_rejected_400(client):
+    r = client.post("/api/activate", json={"code": _code(-31), "client_id": "dev"})
     assert r.status_code == 400
 
 

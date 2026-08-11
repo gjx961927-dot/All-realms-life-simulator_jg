@@ -10,8 +10,9 @@
     python generate_code.py 2026-08-10    # 从指定日期起展示 365 天
     python generate_code.py 20260810 100  # 从指定日期起展示 100 天
 
-按天发码：顾客扫码付款后，把"今天"的码发给他，当天输入激活、激活后 30 天有效。
-同一天多个顾客用同一个码。首次运行补齐全部 366 个码，之后每次只是查看，不再改动已生成的码。
+按天发码：顾客扫码付款后，把"今天"的码发给他，从对应日起 30 天内任意一天都能激活。
+激活后订阅至对应日 + 30 天到期。同一天多个顾客用同一个码。
+首次运行补齐全部 366 个码，之后每次只是查看，不再改动已生成的码。
 """
 from __future__ import annotations
 
@@ -43,7 +44,7 @@ def _print_codes(start: date, days: int, added: int) -> None:
     offset = (date.today() - start).days
     print(f"\n═ 激活码池（共 {len(mapping)} 个码，每年循环复用）═")
     print(f"本次补全新增 {added} 个码（首次运行补齐全年，之后不改动已发出的码）。")
-    print("一个码 = 一年中的一天，每年同一天用同一个码；当天激活后 30 天有效：")
+    print("一个码 = 一年中的一天，每年同一天用同一个码；从对应日起 30 天内可激活，激活后至对应日 + 30 天到期：")
     print("\n  #   日期          到期日期      激活码")
     for i in range(days):
         d = start + timedelta(days=i)
@@ -53,14 +54,14 @@ def _print_codes(start: date, days: int, added: int) -> None:
         expiry = d + timedelta(days=SUB_DAYS)
         marker = " [今天]" if i == offset else ""
         print(f"  {i+1:<3} {_fmt(d)}  {_fmt(expiry)}  {code}{marker}")
-    print("\n发码流程：顾客微信扫码支付 1 元 → 把今天的码发给顾客 → 顾客当天输入激活。")
+    print("\n发码流程：顾客微信扫码支付 1 元 → 把今天的码发给顾客 → 顾客在对应日起 30 天内随时激活。")
     print("同一天有多个顾客 → 用同一天的同一个码即可。码每年循环，不需要再生成新的。")
 
 
 def interactive() -> int:
     print("═ 微信订阅激活码生成器（服务器端码池 · 每年循环）═")
-    print("先补齐全年 366 个码（含闰日），每个码对应一年中的一天、只有当天能激活；")
-    print("激活后 30 天有效。之后每天运行一次，把 [今天] 那个码发给付款的顾客即可。")
+    print("先补齐全年 366 个码（含闰日），每个码对应一年中的一天、从对应日起 30 天内都能激活；")
+    print("到期日为对应日 + 30 天。之后每天运行一次，把 [今天] 那个码发给付款的顾客即可。")
     added = ensure_full_pool()
     start_s = input(f"\n从哪天开始展示？(回车默认今天 {_fmt(date.today())}) > ").strip()
     start = parse_date_arg(start_s) if start_s else date.today()

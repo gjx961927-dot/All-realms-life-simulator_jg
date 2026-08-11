@@ -8,7 +8,7 @@ import threading
 import time
 import uuid
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -63,9 +63,10 @@ DEFAULT_FREEDOM = 3
 
 # 订阅门禁（微信收款 · 服务器端码池）：
 # 码 = 站长用 generate_code.py 一次性生成的 365 个随机码，存在 data/activation_codes.json。
-# 一个码对应一个日期，仅该日期当天能激活；激活后从该日期起 SUB_DAYS 天有效。
-# 码随机不可伪造、无需人算；当天激活后写本机 paid_until 镜像，供后续不带码读取。
-SUB_DAYS = 30   # 一个激活码的有效天数（激活日/对应日起）
+# 一个码对应一年中的一个日子（MM-DD），从对应日起 30 天内任意一天都可以激活；
+# 订阅到期日固定为"对应日 + 30 天"（从码的日期起算，而非从激活日起算）。
+# 激活后写本机 paid_until 镜像，供后续不带码读取。
+SUB_DAYS = 30   # 激活窗口天数：码从对应日起可激活，至对应日 + SUB_DAYS 天到期
 FREE_TRIAL_TURNS = int(os.getenv("FREE_TRIAL_TURNS", "5"))   # 未激活可免费试玩的回合数（0 = 纯付费）
 
 
@@ -132,8 +133,10 @@ def _cn_now() -> datetime:
 def _verify_code(code: str) -> tuple[bool, str | None, str | None]:
     """校验码池中的激活码：返回 (是否可用, paid_until iso, 错误提示)。
 
-    码池规则：一个码对应一年中的一个日子（MM-DD），每年循环使用。只有"今天恰好
-    是那个日子"才能激活；激活后从今天起 _SUB_DAYS 天有效（到期日 23:59:59）。
+    码池规则：一个码对应一年中的一个日子（MM-DD），每年循环使用。从对应日起
+    SUB_DAYS 天内（含起止日）都可以激活；订阅到期日固定为"对应日 + SUB_DAYS 天"
+    23:59:59（从码的日期起算，而非从激活日起算）。例如 8/10 的码在 8/10~9/9
+    之间任意一天都可激活，到期始终为 9/9 23:59:59。
     "今天"以中国时区（UTC+8）为准（_cn_now()），每年同一天用同一个码，无需重新生成。
     """
     day = activation_codes.find_day_by_code(code)
@@ -146,10 +149,15 @@ def _verify_code(code: str) -> tuple[bool, str | None, str | None]:
     if not (1 <= mm <= 12 and 1 <= dd <= 31):
         return False, None, "激活码无效。请核对后重试，或联系站长补发。"
     today = _cn_now().date()
-    if (today.month, today.day) != (mm, dd):
+    # 构造码对应日期的完整 date（跨年场景：今天 1/5 但码是 12/25 → 取去年 12/25）
+    code_date = date(today.year, mm, dd)
+    if code_date > today:
+        code_date = date(today.year - 1, mm, dd)
+    window_end = code_date + timedelta(days=SUB_DAYS)
+    if today < code_date or today >= window_end:
         # 只提示"码不对"，不透露这个码对应哪一天——避免激活码隐私泄漏。
         return False, None, "激活码错误或已过期，请核对后重试。"
-    until = (datetime.combine(today + timedelta(days=SUB_DAYS), datetime.min.time())
+    until = (datetime.combine(window_end, datetime.min.time())
              + timedelta(days=1) - timedelta(seconds=1))
     return True, until.isoformat(), None
 
@@ -158,10 +166,10 @@ def _paid_status(rec: dict, code: str | None = None) -> tuple[bool, str | None]:
     """返回 (是否在激活期内, paid_until iso)。过期按未激活处理。
 
     两种来源都算有效订阅：
-    1. 码池激活（主）：code 在服务器码池中、且对应当天 → 激活成功，到期 =
-       对应日 + 30 天。码随机存服务器，不可伪造；
-    2. 登记表 paid_until 镜像：activate 成功时写一份，供之后（含码的对应日已过）
-       不带码的请求读取——本机 30 天一直有效。
+    1. 码池激活（主）：code 在服务器码池中、且在对应日起 30 天窗口内 → 激活成功，
+       到期 = 对应日 + SUB_DAYS 天。码随机存服务器，不可伪造；
+    2. 登记表 paid_until 镜像：activate 成功时写一份，供之后（含码的对应日窗口已过）
+       不带码的请求读取——本机持续有效至到期日。
     """
     if code:
         ok, until, _ = _verify_code(code)
@@ -263,7 +271,7 @@ class NewGameRequest(BaseModel):
     api_key: str | None = None  # BYOK：玩家自带 DeepSeek Key，缺省回落服务端 key
     freedom: int = DEFAULT_FREEDOM  # 自由度档位 1-5，控制每回合叙述字数
     client_id: str | None = None  # 浏览器身份：订阅门禁按此判断激活状态
-    code: str | None = None  # 当天的激活码（微信收款领到，本机 localStorage 携带）
+    code: str | None = None  # 激活码（微信收款领到，本机 localStorage 携带）
 
 
 class WorldDeleteRequest(BaseModel):
@@ -277,7 +285,7 @@ class ActRequest(BaseModel):
     api_key: str | None = None  # BYOK：同上
     freedom: int = DEFAULT_FREEDOM  # 同上
     client_id: str | None = None  # 浏览器身份：订阅门禁按此判断激活状态
-    code: str | None = None  # 当天的激活码（同 new-game）
+    code: str | None = None  # 激活码（同 new-game）
 
 
 class SessionRequest(BaseModel):
@@ -285,7 +293,7 @@ class SessionRequest(BaseModel):
 
 
 class ActivateRequest(BaseModel):
-    code: str          # 当天的激活码（XXXX-XXXX-XXXX）
+    code: str          # 激活码（XXXX-XXXX-XXXX）
     client_id: str | None = None
 
 
@@ -584,10 +592,11 @@ def act(req: ActRequest):
 
 @app.post("/api/activate")
 def activate(req: ActivateRequest):
-    """输入码池激活码 → 查服务器登记的"日子" → 当天有效即解锁。
+    """输入码池激活码 → 查服务器登记的"日子" → 在对应日起 30 天窗口内即解锁。
 
-    规则：一个码对应一年中的一个日子（MM-DD，每年循环），只有当天能激活；
-    激活后从今天起 _SUB_DAYS 天有效。不限次尝试：码随机、存服务器，无需限流防穷举。
+    规则：一个码对应一年中的一个日子（MM-DD，每年循环），从对应日起 SUB_DAYS 天内
+    任意一天都能激活；激活后订阅至对应日 + SUB_DAYS 天到期。不限次尝试：码随机、
+    存服务器，无需限流防穷举。
     """
     cid = _norm_cid(req.client_id)
     code = (req.code or "").strip()
@@ -609,7 +618,7 @@ def activate(req: ActivateRequest):
                     until = cur
             except (ValueError, TypeError):
                 pass
-        rec["paid_until"] = until  # 本机镜像：当天之后不带码也能继续读到期日
+        rec["paid_until"] = until  # 本机镜像：激活后不带码也能继续读到期日
         rec.pop("trial_used", None)  # 已订阅不再计试玩
         acts[cid] = rec
         sm.save_activations(acts)
@@ -620,8 +629,8 @@ def activate(req: ActivateRequest):
 def entitlement(req: EntitlementRequest):
     """查询当前订阅/试玩状态（Home 页展示 + 激活弹窗用）。
 
-    前端带上本机保存的激活码（body.code）来做码池校验：码对应当天 → 订阅至
-    对应日 + 30 天。不带码时读登记表 paid_until 镜像。
+    前端带上本机保存的激活码（body.code）来做码池校验：码在对应日起 30 天窗口内
+    → 订阅至对应日 + SUB_DAYS 天。不带码时读登记表 paid_until 镜像。
     """
     acts = sm.load_activations()
     rec = _client_rec(acts, _norm_cid(req.client_id))
