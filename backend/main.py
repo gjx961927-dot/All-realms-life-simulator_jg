@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 from copy import deepcopy
+from urllib.parse import quote
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -932,9 +933,10 @@ def export_all(req: ExportAllRequest):
             continue
     body = json.dumps(payload, ensure_ascii=False, indent=2)
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    safe_name = quote(f"万界人生模拟器-备份-{ts}.json")
     return Response(
         content=body, media_type="application/json",
-        headers={"Content-Disposition": f"attachment; filename=万界人生模拟器-备份-{ts}.json"},
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_name}"},
     )
 
 
