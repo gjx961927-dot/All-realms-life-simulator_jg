@@ -955,18 +955,30 @@ async def import_all(file: UploadFile = File(...), client_id: str = Form(...)):
         raise HTTPException(400, "备份文件版本不兼容，请使用新版导出的文件")
     worlds_imported = worlds_skipped = 0
     saves_imported = saves_skipped = 0
-    # 恢复世界
+    # 恢复世界：已存在但 owner 不同 → 更新归属（同玩家换设备）；owner 相同 → 跳过
+    existing_worlds = {w["id"]: w for w in worlds.custom_worlds()}
     for wid, wspec in (data.get("worlds") or {}).items():
-        if worlds.get_world_template(wid):
-            worlds_skipped += 1
-            continue
-        wspec["owner"] = cid
-        wspec["kind"] = "custom"
-        try:
-            worlds.save_custom_world(wspec)
-            worlds_imported += 1
-        except Exception:
-            worlds_skipped += 1
+        exist = existing_worlds.get(wid)
+        if exist:
+            if exist.get("owner") == cid:
+                worlds_skipped += 1   # 已归属当前设备，跳过
+            else:
+                # 同玩家换设备：更新 owner
+                wspec["owner"] = cid
+                wspec["kind"] = "custom"
+                try:
+                    worlds.save_custom_world(wspec)
+                    worlds_imported += 1
+                except Exception:
+                    worlds_skipped += 1
+        else:
+            wspec["owner"] = cid
+            wspec["kind"] = "custom"
+            try:
+                worlds.save_custom_world(wspec)
+                worlds_imported += 1
+            except Exception:
+                worlds_skipped += 1
     # 恢复存档（session_id 已存在则跳过，不覆盖已有进度）
     for sid, sdata in (data.get("saves") or {}).items():
         if (sm.SAVES_DIR / sid).exists():
