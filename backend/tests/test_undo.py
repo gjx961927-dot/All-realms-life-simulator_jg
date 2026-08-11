@@ -16,14 +16,11 @@ import main
 from game import save_manager as sm
 
 
-def _fake_stream(messages, api_key=None, flush=48, max_tokens=None):
-    yield "这是一段测试叙述，讲述主角此刻的处境。"
-
-
-def _fake_settle(messages, api_key=None):
+def _fake_call_turn(messages, api_key=None, max_tokens=2800):
     return {
+        "narrative": "这是一段测试叙述，讲述主角此刻的处境。晨光穿过窗棂洒在大殿的青石地板上，远处传来弟子的晨练声。",
         "options": [{"label": "A", "text": "测试A"}, {"label": "B", "text": "测试B"}],
-        "state_delta": {"gold": 10},
+        "state_delta": {"resources": {"gold": 10}},
         "notes": ["一条测试笔记"],
         "event": "测试事件",
     }
@@ -34,8 +31,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(sm, "SAVES_DIR", tmp_path)
     monkeypatch.setattr(sm, "ACTIVATIONS_PATH", tmp_path / "activations.json")
     main._SESSIONS.clear()
-    monkeypatch.setattr(main, "_stream_narrative", _fake_stream)
-    monkeypatch.setattr(main, "_call_settle", _fake_settle)
+    monkeypatch.setattr(main, "_call_turn", _fake_call_turn)
     return TestClient(main.app)
 
 
@@ -203,10 +199,10 @@ def test_load_persists_state_to_disk(client):
 
 def test_stream_error_yields_error_event(client, monkeypatch):
     """叙述流失败（如 key 无效）应下发 event: error，而不是被 Starlette 静默吞掉。"""
-    def boom(messages, api_key=None, flush=48, max_tokens=None):
+    def boom(messages, api_key=None, max_tokens=2800):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(main, "_stream_narrative", boom)
+    monkeypatch.setattr(main, "_call_turn", boom)
     resp = client.post("/api/new-game", json={
         "archive": {"character": {"name": "E", "innate_soul_power": 5, "origin": "平民"}},
         "session_id": "e1",

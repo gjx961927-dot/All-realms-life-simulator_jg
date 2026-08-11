@@ -28,6 +28,7 @@ from game.game_engine import apply_delta
 from game.novel_parser import extract_text, sample_text, validate_upload_size
 from game.prompt_builder import (
     build_narrative_messages, build_opening_messages, build_settle_messages,
+    build_unified_messages, build_unified_opening_messages,
     state_summary,
 )
 from game.state_schema import default_state
@@ -422,6 +423,49 @@ def _call_settle(messages: list[dict], api_key: str | None = None) -> dict:
     return settle
 
 
+def _call_turn(messages: list[dict], api_key: str | None = None,
+               max_tokens: int = 2800) -> dict:
+    """单次非流式结构化调用：返回 {narrative, options, state_delta, notes, event}。
+
+    旧架构：_stream_narrative（自由文本→strip→重试→兜底）+ _call_settle（JSON）两次调用。
+    新架构：一次 response_format=json_object 调用同时产出 narrative + options + state_delta，
+    JSON 结构本身保证 narrative 和 options 物理隔离——绝不可能混在一起。
+
+    失败时有界重试（1次纠偏），彻底失败返回 {}，调用方走 fallback。
+    """
+    client = _client_for(api_key)
+    for attempt in range(2):
+        try:
+            resp = client.chat.completions.create(
+                model=MODEL,
+                messages=messages,
+                temperature=0.7,
+                max_tokens=max_tokens,
+                response_format={"type": "json_object"},
+            )
+            text = resp.choices[0].message.content or "{}"
+            data = json.loads(text)
+            narrative = data.get("narrative", "")
+            opts = data.get("options")
+            if (isinstance(narrative, str) and len(narrative) >= NARRATIVE_MIN_CHARS
+                    and isinstance(opts, list) and len(opts) > 0):
+                return data
+        except Exception:
+            pass
+        # 纠偏重试
+        if attempt == 0:
+            messages = list(messages)
+            if messages and messages[-1].get("role") == "user":
+                nudge = (
+                    "\n\n（你上一次输出的 JSON 不满足要求——narrative 字段缺少有效叙述，"
+                    "或 options 数组为空/缺失。请重新输出完整 JSON，确保 narrative 是"
+                    "充实的叙述正文，options 包含 3-4 个不同选项。这是最后一次机会。）"
+                )
+                messages[-1] = {**messages[-1],
+                                "content": messages[-1].get("content", "") + nudge}
+    return {}
+
+
 def _strip_options_block(text: str) -> str:
     """去掉叙述末尾的选项块（【选项】标记段 或 结尾连排的选项行），与前端 stripOptionsBlock 一致。
 
@@ -491,12 +535,12 @@ def _load_session(session_id: str) -> dict:
 def _run_turn(session_id: str, player_action: str, opening: bool = False,
               api_key: str | None = None, freedom: int = DEFAULT_FREEDOM,
               client_id: str | None = None, code: str | None = None):
-    """生成叙述 + 结算，应用状态，返回 SSE 生成器。
+    """生成叙述 + 结算（单次结构化 JSON 调用），应用状态，返回 SSE 生成器。
 
-    叙述改为边生成边下发（真流式）：旧实现把叙述+结算两次 LLM 调用都放在
-    返回生成器之前，玩家要干等整段生成完才看到第一个字——这是"生成慢"
-    的主要感知来源。现在首个 token 一到就推给前端。
-    freedom 自由度档位决定每回合叙述的目标字数与 max_tokens。
+    旧架构：_stream_narrative(自由文本→strip→重试→兜底) + _call_settle(JSON) 两次调用。
+    新架构：一次 response_format=json_object 调用同时产出 narrative + options + state_delta，
+    JSON 结构本身保证 narrative 和 options 物理隔离——绝不可能混在一起。
+    叙述按中文标点边界切分，模拟流式推给前端保持打字机体验。
     """
     sess = _load_session(session_id)
     state, base_history = sess["state"], list(sess["history"])
@@ -506,58 +550,46 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False,
         or worlds.get_world("douluo")
 
     if opening:
-        msgs = build_opening_messages(state, sess["archive"], tier["chars"], world)
+        msgs = build_unified_opening_messages(state, sess["archive"], tier["chars"], world)
         turn_history = base_history
     else:
         user_msg = json.dumps({"role": "user", "content": player_action}, ensure_ascii=False)
         turn_history = base_history + [user_msg]
-        msgs = build_narrative_messages(state, turn_history, player_action, tier["chars"], world)
+        msgs = build_unified_messages(state, turn_history, player_action, tier["chars"], world)
+
+    unified_max_tokens = tier["max_tokens"] + SETTLE_MAX_TOKENS
 
     def gen():
         try:
-            # ① 叙述：边生成边转发，玩家 2 秒内看到第一个字
-            parts = []
-            for piece in _stream_narrative(msgs, api_key, max_tokens=tier["max_tokens"]):
-                parts.append(piece)
-                yield _sse("text", {"content": piece})
-            raw_text = "".join(parts)
-            # 入库/结算用"剥掉选项块后的正文"：选项由结算 JSON 的 options 提供，叙述里再带一份
-            # 会被前端剥掉；若整段只有选项清单，剥完为空——这就是"只有选项没文字"的残留根因。
-            narrative = _strip_options_block(raw_text)
-            # ①b 自愈：正文退化（过短/占位词/空壳/选项清单）时循环重试，上限 2 次。
-            # 每次用更强的纠偏指令确保正文必达；所有重试文本一并推流给前端。
-            retries = 0
-            NUDGES = [
-                "\n\n（你刚才的输出不是合格的叙述正文——它过短、像是占位符，或者只是一份选项清单。"
-                "请忽略刚才那一句，重新完整地写一段连贯的叙述：包含场景、人物、行动与对白，"
-                "写足本回合的字数要求。正文是故事本身，不要列选项清单。）",
-                "\n\n（你仍然没有写出合格的叙述。这是最后一次机会——"
-                "请写一段纯粹的故事叙述，包含具体的场景描写、人物对话或动作。"
-                "绝对不要输出任何选项列表。如果不知如何推进，可以描写环境、人物内心活动或 NPC 的反应。）",
-            ]
-            while len(narrative) < NARRATIVE_MIN_CHARS and msgs and msgs[-1].get("role") == "user" and retries < 2:
-                nudge = msgs[-1]["content"] + NUDGES[retries]
-                msgs[-1] = {**msgs[-1], "content": nudge}
-                retry_parts = []
-                for piece in _stream_narrative(msgs, api_key, max_tokens=tier["max_tokens"]):
-                    retry_parts.append(piece)
-                    yield _sse("text", {"content": piece})
-                rn = _strip_options_block("".join(retry_parts))
-                if len(rn) > len(narrative):
-                    narrative = rn
-                retries += 1
-            # ①c 兜底：所有重试都失败时用模板叙述，保证前端不会出现"空文本 + 选项"
-            if len(narrative) < NARRATIVE_MIN_CHARS:
+            # ① 单次结构化调用：narrative + options + state_delta 一次产出
+            data = _call_turn(msgs, api_key, max_tokens=unified_max_tokens)
+
+            narrative = data.get("narrative", "")
+            # Fallback：API 彻底失败（返回 {}）时用模板叙述
+            if not narrative or len(str(narrative)) < NARRATIVE_MIN_CHARS:
                 place = state.get("location", {}).get("place", "未知地点")
                 name = state.get("character", {}).get("name", "你")
                 narrative = (
                     f"{name}站在{place}，环顾四周。"
                     f"微风轻拂，带来远处隐约的声响。{name}深吸一口气，等待着下一步的行动。"
                 )
-                yield _sse("text", {"content": narrative})
-            # ② 结算：需完整叙述后才能算状态增量（失败自愈为 {}，不影响本回合结束）
-            settle_msgs = build_settle_messages(state, turn_history, narrative, world)
-            settle = _call_settle(settle_msgs, api_key)
+
+            # 模拟流式：按中文标点/换行边界切分推送
+            text = str(narrative)
+            buf = ""
+            for ch in text:
+                buf += ch
+                if ch in "，。！？；：、\n）》《\"'」" or len(buf) >= 6:
+                    yield _sse("text", {"content": buf})
+                    buf = ""
+            if buf:
+                yield _sse("text", {"content": buf})
+
+            # ② 结算数据直接从 JSON 提取
+            settle_options = data.get("options", [])
+            settle_state_delta = data.get("state_delta") or {}
+            settle_notes = data.get("notes") or []
+            settle_event = data.get("event") or ""
         except Exception as e:
             # 失败时不写 history，避免玩家重试时重复追加同一行动。
             # StreamingResponse 在生成器迭代前已回 200 头，无法再改状态码——此处若 raise
@@ -566,7 +598,7 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False,
             yield _sse("error", {"message": _friendly_err(e)})
             return
 
-        options = _normalize_options(settle.get("options"))
+        options = _normalize_options(settle_options)
 
         try:
             # "后悔"快照：在 apply_delta 落账前保存上一回合的完整状态、历史与选项。
@@ -579,7 +611,7 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False,
                 })
                 sess["undo_stack"] = sess["undo_stack"][-UNDO_LIMIT:]
 
-            apply_delta(state, settle.get("state_delta") or {}, world)
+            apply_delta(state, settle_state_delta, world)
 
             # 注意：turn_history 来自闭包，这里只读；写入用新变量，避免遮蔽闭包变量
             new_history = turn_history + [json.dumps({"role": "assistant", "content": narrative}, ensure_ascii=False)]
@@ -592,8 +624,8 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False,
             sess["turns"].append({
                 "narrative": narrative,
                 "options": options,
-                "notes": settle.get("notes", []),
-                "event": settle.get("event", ""),
+                "notes": settle_notes,
+                "event": settle_event,
                 "choice": None if opening else player_action,
             })
             sm.save_turns(session_id, sess["turns"], sess["undo_stack"])
@@ -621,8 +653,8 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False,
         yield _sse("delta", {
             "state": state,
             "options": options,
-            "notes": settle.get("notes", []),
-            "event": settle.get("event", ""),
+            "notes": settle_notes,
+            "event": settle_event,
             "can_undo": bool(sess["undo_stack"]),
         })
         yield "event: done\ndata: {}\n\n"

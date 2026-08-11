@@ -70,29 +70,33 @@ def test_freedom_max_tokens_passed_through(monkeypatch, tmp_path):
     main._SESSIONS.clear()
     seen = {}
 
-    def record_stream(messages, api_key=None, flush=48, max_tokens=None):
+    def record_call_turn(messages, api_key=None, max_tokens=2800):
         seen["max_tokens"] = max_tokens
-        yield "一段叙述。"
+        return {
+            "narrative": "一段叙述。",
+            "options": [],
+            "state_delta": {},
+            "notes": [],
+            "event": "",
+        }
 
-    monkeypatch.setattr(main, "_stream_narrative", record_stream)
-    monkeypatch.setattr(main, "_call_settle",
-                        lambda messages, api_key=None: {"options": [], "state_delta": {}})
+    monkeypatch.setattr(main, "_call_turn", record_call_turn)
     c = TestClient(main.app)
 
-    # new-game freedom=5 → 极尽 2000 字
+    # new-game freedom=5 → 3200 + 1200 = 4400 unified max_tokens
     r = c.post("/api/new-game", json={
         "archive": {"character": {"name": "X", "innate_soul_power": 5, "origin": "平民"}},
         "session_id": "f1", "freedom": 5,
     })
     assert r.status_code == 200
-    assert seen.get("max_tokens") == 3200
+    assert seen.get("max_tokens") == 4400  # tier[5].max_tokens(3200) + SETTLE_MAX_TOKENS(1200)
 
-    # act freedom=2 → 简洁 500 字
+    # act freedom=2 → 800 + 1200 = 2000
     r2 = c.post("/api/act", json={"session_id": "f1", "action": "行动", "freedom": 2})
     assert r2.status_code == 200
-    assert seen.get("max_tokens") == 800
+    assert seen.get("max_tokens") == 2000  # tier[2].max_tokens(800) + SETTLE_MAX_TOKENS(1200)
 
-    # act 缺省 freedom → 标准 1000 字
+    # act 缺省 freedom → 1600 + 1200 = 2800
     r3 = c.post("/api/act", json={"session_id": "f1", "action": "再行动"})
     assert r3.status_code == 200
-    assert seen.get("max_tokens") == 1600
+    assert seen.get("max_tokens") == 2800  # tier[3].max_tokens(1600) + SETTLE_MAX_TOKENS(1200)

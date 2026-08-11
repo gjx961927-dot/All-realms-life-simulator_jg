@@ -23,14 +23,11 @@ from game import activation_codes
 from game import save_manager as sm
 
 
-def _fake_stream(messages, api_key=None, flush=48, max_tokens=None):
-    yield "这是一段测试叙述，讲述主角此刻的处境。"
-
-
-def _fake_settle(messages, api_key=None):
+def _fake_call_turn(messages, api_key=None, max_tokens=2800):
     return {
+        "narrative": "这是一段测试叙述，讲述主角此刻的处境。晨光穿过窗棂洒在大殿的青石地板上，远处传来弟子的晨练声。",
         "options": [{"label": "A", "text": "测试A"}, {"label": "B", "text": "测试B"}],
-        "state_delta": {"gold": 10},
+        "state_delta": {"resources": {"gold": 10}},
         "notes": ["一条测试笔记"],
         "event": "测试事件",
     }
@@ -70,8 +67,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(activation_codes, "CODES_PATH", tmp_path / "activation_codes.json")
     activation_codes.save_codes(_seed_codes())
     main._SESSIONS.clear()
-    monkeypatch.setattr(main, "_stream_narrative", _fake_stream)
-    monkeypatch.setattr(main, "_call_settle", _fake_settle)
+    monkeypatch.setattr(main, "_call_turn", _fake_call_turn)
     return TestClient(main.app)
 
 
@@ -413,10 +409,10 @@ def test_failed_turn_does_not_consume_trial(client, monkeypatch):
     """回合生成失败（error 事件）不记试玩次数。"""
     monkeypatch.setattr(main, "FREE_TRIAL_TURNS", 1)
 
-    def boom(messages, api_key=None, flush=48, max_tokens=None):
+    def boom(messages, api_key=None, max_tokens=2800):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(main, "_stream_narrative", boom)
+    monkeypatch.setattr(main, "_call_turn", boom)
     r = client.post("/api/new-game", json={
         "archive": {"character": {"name": "X", "innate_soul_power": 5, "origin": "平民"}},
         "session_id": "f1", "client_id": "dev",

@@ -299,6 +299,97 @@ def build_opening_messages(state: dict, archive: dict, chars: int | None = None,
     return msgs
 
 
+def build_unified_messages(state: dict, history: list[str], player_action: str,
+                            chars: int | None = None, world: dict | None = None) -> list[dict]:
+    """合并叙述+结算为一次结构化 JSON 调用。
+
+    旧架构：叙述（自由文本→strip_options→重试→兜底）+ 结算（JSON）两次调用。
+    新架构：一次 JSON 调用同时产出 narrative + options + state_delta + notes + event。
+    JSON 结构本身保证 narrative 和 options 物理隔离，不再需要正则剥离。
+    """
+    world = _world_or_douluo(world)
+    msgs = [{"role": "system", "content": system_prompt(world)}]
+    msgs.append({"role": "system", "content": "【当前状态】\n" + state_summary(state, world)})
+    msgs.extend(_history_messages(history))
+    # 构造 state_delta 嵌套示例（复用 build_settle_messages 的逻辑）
+    st = world.get("state_template", {}) or {}
+    res_n = list((st.get("resources") or {}).keys())
+    stat_n = list((st.get("stats") or {}).keys())
+    aff_n = list(st.get("affection_chars") or []) or list((state.get("affection") or {}).keys())
+    ex = [f'"resources": {{"{res_n[0]}": -10}}'] if res_n else []
+    if stat_n:
+        ex.append(f'"stats": {{"{stat_n[0]}": 1}}')
+    if aff_n:
+        ex.append(f'"affection": {{"{aff_n[0]}": 5}}')
+    ex_str = ", ".join(ex) + (", " if ex else "") + '"location": "新地点", "date": "第X年X月"'
+
+    user = (
+        f"【你的行动】\n{player_action}\n\n"
+        "请输出一个完整的 JSON 对象，包含以下五个字段：\n\n"
+        "1. narrative（字符串）：一段连贯的故事叙述文字，包含场景描写、人物行动与对白。"
+        "这是纯故事正文，绝不包含选项列表——options 在 JSON 中是独立字段，不要写到 narrative 里。\n"
+        "2. options（数组）：3-4 个不同的行动选项，每个选项含三个字段——"
+        "label（A/B/C/D）、text（完整中文行动描述，带情绪或代价暗示）、"
+        "recommended（布尔值，有且仅有一个为 true，标记最符合当前剧情走向的选项）。\n"
+        f"3. state_delta（对象）：状态变更，必须用嵌套结构，例如 {{ {ex_str} }}。"
+        "资源/属性/好感名只能出现在对应嵌套键里（如 resources 内的 gold、stats 内的 soul_power），"
+        "严禁平铺到顶层（如 {{\"灵石\": -10}} 是错误格式）。state_delta 必须与 narrative 描述一致"
+        "——花了钱要扣、升了级要加、换了地点要改、加了好感要反映。\n"
+        "4. notes（字符串数组）：1-2 条回合中产生的重要线索或待办笔记，无则空数组 []。\n"
+        "5. event（字符串）：如果本回合触发了事件或里程碑，填事件标题；否则空字符串 \"\"。\n\n"
+        "重要：narrative 是纯故事叙述，options 是独立的数据数组。因为这是 JSON 结构，"
+        "字段本身就是分离的——你不需要在 narrative 里写选项，也绝不要把选项写进 narrative。"
+        "narrative 写足字数，options 写得丰富有选择感。"
+    )
+    msgs.append({"role": "user", "content": _append_length_hint(user, chars)})
+    return msgs
+
+
+def build_unified_opening_messages(state: dict, archive: dict, chars: int | None = None,
+                                    world: dict | None = None) -> list[dict]:
+    """开场回合的合并提示词：角色创建 + 叙述 + JSON 结算一次产出。"""
+    world = _world_or_douluo(world)
+    msgs = [{"role": "system", "content": system_prompt(world)}]
+    msgs.append({"role": "system", "content": "【新角色状态】\n" + state_summary(state, world)})
+    # 构造 state_delta 嵌套示例
+    st = world.get("state_template", {}) or {}
+    res_n = list((st.get("resources") or {}).keys())
+    stat_n = list((st.get("stats") or {}).keys())
+    aff_n = list(st.get("affection_chars") or []) or list((state.get("affection") or {}).keys())
+    ex = [f'"resources": {{"{res_n[0]}": 10}}'] if res_n else []
+    if stat_n:
+        ex.append(f'"stats": {{"{stat_n[0]}": 1}}')
+    if aff_n:
+        ex.append(f'"affection": {{"{aff_n[0]}": 10}}')
+    ex_str = ", ".join(ex) + (", " if ex else "") + '"location": "新地点", "date": "第X年X月"'
+
+    if world.get("summary") == "douluo":
+        name_hint = "魂兽大陆"
+    else:
+        name_hint = world.get("name", "未知世界")
+    base = (
+        f"新玩家已创建角色，档案卡：{json.dumps(archive, ensure_ascii=False)}。\n"
+        f"请写出这场{name_hint}之行的开场白，输出一个完整的 JSON 对象，包含以下五个字段：\n\n"
+        "1. narrative（字符串）：开场叙述。交代当前地点、季节、出场人物与氛围，"
+        "让玩家感受到自己是谁、身在何处。纯故事正文，绝不包含选项列表。"
+    )
+    if world.get("summary") == "douluo":
+        base += "若玩家选择的是原创/穿越/重生身份，请在叙述中自然体现。\n请以【地点·场景·季节·时段】开头。"
+    base += (
+        "\n2. options（数组）：3-4 个开场行动选项，每个含 label(A/B/C/D)、text（完整中文描述）、"
+        "recommended（有且仅有一个 true）。\n"
+        f"3. state_delta（对象）：状态变更，必须用嵌套结构，例如 {{ {ex_str} }}。"
+        "资源/属性/好感名只能出现在对应嵌套键里，严禁平铺到顶层。叙述中涉及的初始状态设定"
+        "（如起始地点、初始资源等）要在 state_delta 中体现。\n"
+        "4. notes（字符串数组）：1-2 条初始线索或待办笔记，无则空数组 []。\n"
+        "5. event（字符串）：如有初始事件触发则填标题，否则空字符串 \"\"。\n\n"
+        "重要：narrative 是纯故事叙述，options 是独立的数据数组。因为这是 JSON 结构，"
+        "字段本身就是分离的——你不需要在 narrative 里写选项，也绝不要把选项写进 narrative。"
+    )
+    msgs.append({"role": "user", "content": _append_length_hint(base, chars)})
+    return msgs
+
+
 def build_settle_messages(state: dict, history: list[str], narrative: str,
                           world: dict | None = None) -> list[dict]:
     world = _world_or_douluo(world)

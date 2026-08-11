@@ -1,12 +1,9 @@
-"""叙述防护测试：退化输出（占位词/过短）自愈重试 + 提示词防占位词 + 建世界提示词正文优先。
+"""叙述生成测试：单次结构化 JSON 调用（_call_turn）替代旧架构（_stream_narrative + _call_settle）。
 
-背景：自建世界游玩偶发"只有选项、没有正文"——退化 rulebook 使叙述阶段偶发输出
-"叙述。"占位词且自愈循环。修复为三层防护：
-  1. 提示词明确禁止占位词/纯选项清单当正文；
-  2. _run_turn 叙述低于 NARRATIVE_MIN_CHARS 时带纠偏指令重试一次（有界，不无限重试）；
-  3. 建世界 BUILD_PROMPT 要求生成的规则书"正文优先"。
+旧架构根因：自由文本→strip_options_block→重试→兜底——依赖正则剥离选项，不可靠。
+新架构：一次 response_format=json_object 调用，narrative 和 options 在 JSON 层物理隔离。
 
-所有 LLM 调用均替换为固定生成器，不触网、不耗额度。
+所有 LLM 调用均替换为固定返回值，不触网、不耗额度。
 """
 import json
 import sys
@@ -19,9 +16,11 @@ import pytest
 import main
 from game import save_manager as sm
 from game import worlds
-from game.prompt_builder import build_narrative_messages, build_opening_messages
+from game.prompt_builder import (
+    build_unified_messages,
+    build_unified_opening_messages,
+)
 from game.state_schema import default_state
-from game.world_builder import BUILD_PROMPT
 
 _PROSE = ("晨光穿过青云宗大殿的窗棂，落在一个白发老者的肩头。他看着林晚，缓缓开口："
           "\"你终于来了。天澜秘境的钥匙，在你身上吧。\"林晚握紧怀中的半块玉牌，点了点头。")
@@ -29,8 +28,10 @@ _PROSE = ("晨光穿过青云宗大殿的窗棂，落在一个白发老者的肩
 _ARCHIVE = {"character": {"name": "林晚", "gender": "男", "age": 18, "identity": "青云宗弟子"}}
 
 
-def _fake_settle(messages, api_key=None):
+def _fake_turn_ok(messages, api_key=None, max_tokens=2800):
+    """正常 unified 调用返回值。"""
     return {
+        "narrative": _PROSE,
         "options": [
             {"label": "A", "text": "测试A", "recommended": True},
             {"label": "B", "text": "测试B"},
@@ -41,9 +42,35 @@ def _fake_settle(messages, api_key=None):
     }
 
 
+def _fake_turn_empty(messages, api_key=None, max_tokens=2800):
+    """API 彻底失败返回 {}。"""
+    return {}
+
+
+def _fake_turn_no_options(messages, api_key=None, max_tokens=2800):
+    """返回合法 JSON 但缺 options。"""
+    return {
+        "narrative": _PROSE,
+        "state_delta": {"gold": 5},
+        "notes": [],
+        "event": "",
+    }
+
+
+def _fake_turn_short_narrative(messages, api_key=None, max_tokens=2800):
+    """narrative 过短（< NARRATIVE_MIN_CHARS）。"""
+    return {
+        "narrative": "。",
+        "options": [{"label": "A", "text": "继续", "recommended": True}],
+        "state_delta": {},
+        "notes": [],
+        "event": "",
+    }
+
+
 @pytest.fixture()
 def M(monkeypatch, tmp_path):
-    """隔离真实数据：临时数据目录 + 固定结算替换；叙述按用例各自替换。"""
+    """隔离真实数据：临时数据目录 + 固定 unified 调用替换。"""
     monkeypatch.setattr(sm, "SAVES_DIR", tmp_path)
     monkeypatch.setattr(sm, "ACTIVATIONS_PATH", tmp_path / "activations.json")
     main._SESSIONS.clear()
@@ -77,171 +104,214 @@ def _run_turn_sse(M, sid="s1", action="去藏经阁查玉牌线索", opening=Fal
     return "".join(texts), (delta or {}).get("options", []), error
 
 
-# ── 自愈重试链路 ─────────────────────────────────────
-def test_placeholder_narrative_triggers_retry_and_keeps_prose(M, monkeypatch):
-    """叙述退化（'叙述。'）→ 触发一次纠偏重试；玩家看到正文，历史与回合记录只落账正文。"""
-    calls = {"n": 0}
+# ── 正常流程 ─────────────────────────────────────
 
-    def fake_stream(messages, api_key=None, flush=48, max_tokens=None):
-        calls["n"] += 1
-        if calls["n"] == 1:
-            yield "叙述。"
-        else:
-            yield _PROSE
-
-    monkeypatch.setattr(M, "_stream_narrative", fake_stream)
-    monkeypatch.setattr(M, "_call_settle", _fake_settle)
+def test_normal_turn_produces_narrative_and_options(M, monkeypatch):
+    """正常 JSON 返回 → narrative 逐段推送 + delta 包含 options + 落盘。"""
+    monkeypatch.setattr(M, "_call_turn", _fake_turn_ok)
     _new_session(M)
 
     narrative, options, error = _run_turn_sse(M, opening=True)
 
-    assert calls["n"] == 2                      # 退化触发了一次重试
     assert error is None
-    assert _PROSE in narrative                  # 玩家最终收到完整正文
+    assert _PROSE in narrative                  # narrative 被逐段 SSE 推送
+    assert len(options) == 2
+    assert options[0]["label"] == "A"
+    # 落盘验证
     sess = M._SESSIONS["s1"]
-    last = json.loads(sess["history"][-1])
-    assert last["role"] == "assistant"
-    assert last["content"] == _PROSE            # 占位词"叙述。"已剔除，不入历史
+    assert json.loads(sess["history"][-1])["content"] == _PROSE
     assert sess["turns"][-1]["narrative"] == _PROSE
-    assert options                             # 结算选项照常产出
+    assert sess["turns"][-1]["notes"] == ["一条测试笔记"]
+    assert sess["turns"][-1]["event"] == "测试事件"
 
 
-def test_normal_narrative_does_not_retry(M, monkeypatch):
-    """正常正文不触发重试：一次调用搞定，不浪费额度。"""
-    calls = {"n": 0}
+def test_normal_turn_non_opening(M, monkeypatch):
+    """非开场回合同样正常产出。"""
+    monkeypatch.setattr(M, "_call_turn", _fake_turn_ok)
+    state = _new_session(M)
+    # 给一个已存在的 history 模拟非开场场景
+    M._SESSIONS["s1"]["history"] = [
+        json.dumps({"role": "user", "content": "去修炼"}),
+        json.dumps({"role": "assistant", "content": "你走向修炼场。"}),
+    ]
 
-    def fake_stream(messages, api_key=None, flush=48, max_tokens=None):
-        calls["n"] += 1
-        yield _PROSE
+    narrative, options, error = _run_turn_sse(M, opening=False)
 
-    monkeypatch.setattr(M, "_stream_narrative", fake_stream)
-    monkeypatch.setattr(M, "_call_settle", _fake_settle)
+    assert error is None
+    assert len(options) == 2
+    assert _PROSE in narrative
+
+
+# ── 退化/fallback ────────────────────────────────
+
+def test_empty_response_uses_fallback(M, monkeypatch):
+    """_call_turn 返回 {} → 模板叙述 + 默认选项，不崩溃。"""
+    monkeypatch.setattr(M, "_call_turn", _fake_turn_empty)
     _new_session(M)
 
     narrative, options, error = _run_turn_sse(M, opening=True)
 
-    assert calls["n"] == 1
     assert error is None
-    assert len(narrative.strip()) >= M.NARRATIVE_MIN_CHARS
-    assert options
+    assert "环顾四周" in narrative              # fallback 模板
+    assert len(options) == 1                     # _normalize_options 兜底
+    assert options[0]["text"] == "继续前行"
 
 
-def test_bounded_retry_when_retry_also_degenerate(M, monkeypatch):
-    """重试仍退化时有界循环（上限 2 次）+ 兜底模板叙述填补。"""
-    calls = {"n": 0}
-
-    def fake_stream(messages, api_key=None, flush=48, max_tokens=None):
-        calls["n"] += 1
-        yield "。"
-
-    monkeypatch.setattr(M, "_stream_narrative", fake_stream)
-    monkeypatch.setattr(M, "_call_settle", _fake_settle)
+def test_short_narrative_uses_fallback(M, monkeypatch):
+    """narrative 过短（"。"→ < 30 chars）→ fallback 模板。"""
+    monkeypatch.setattr(M, "_call_turn", _fake_turn_short_narrative)
     _new_session(M)
 
     narrative, options, error = _run_turn_sse(M, opening=True)
 
-    assert calls["n"] == 3                      # 初始 + 2 次重试（有界）
     assert error is None
-    assert len(narrative.strip()) >= M.NARRATIVE_MIN_CHARS  # 兜底模板填充
-    assert options                             # 结算兜底选项仍在
+    assert "环顾四周" in narrative              # fallback 覆盖了短 narrative
 
 
-# ── 剥选项块自愈（"纯选项清单"叙述）─────────────────────────
-def test_strip_options_block_removes_marker_block():
-    """【选项】标记后的整段被剥掉，正文保留。"""
-    text = "晨光洒进大殿，你缓步上前。\n【选项】\nA. 去修炼\nB. 去秘境"
-    assert main._strip_options_block(text) == "晨光洒进大殿，你缓步上前。"
-
-
-def test_strip_options_block_removes_trailing_option_lines():
-    """无【选项】标记时，结尾连排 ≥2 行选项被剥掉。"""
-    text = "你站在山门前。\nA. 进山\nB. 绕路\nC. 问路"
-    assert main._strip_options_block(text) == "你站在山门前。"
-
-
-def test_strip_options_block_keeps_prose_untouched():
-    text = "晨光洒进大殿，玄机真人正看着你。"
-    assert main._strip_options_block(text) == text
-
-
-def test_options_only_narrative_triggers_retry(M, monkeypatch):
-    """整段是选项清单（>30 字，旧长度自愈不触发）→ 剥完为空 → 纠偏重试，存正文。"""
-    opts_only = "A. 去藏经阁查玉牌\nB. 向玄机真人请教\nC. 独自闭关修炼\nD. 下山历练"
-    calls = {"n": 0}
-
-    def fake_stream(messages, api_key=None, flush=48, max_tokens=None):
-        calls["n"] += 1
-        if calls["n"] == 1:
-            yield opts_only
-        else:
-            yield _PROSE
-
-    monkeypatch.setattr(M, "_stream_narrative", fake_stream)
-    monkeypatch.setattr(M, "_call_settle", _fake_settle)
+def test_missing_options_gets_default(M, monkeypatch):
+    """合法 JSON 但缺 options → _normalize_options 返回兜底单选项。"""
+    monkeypatch.setattr(M, "_call_turn", _fake_turn_no_options)
     _new_session(M)
 
     narrative, options, error = _run_turn_sse(M, opening=True)
 
-    assert calls["n"] == 2                      # 剥完为空 → 触发重试
     assert error is None
-    sess = M._SESSIONS["s1"]
-    assert json.loads(sess["history"][-1])["content"] == _PROSE  # 入库的是正文
-    assert sess["turns"][-1]["narrative"] == _PROSE
-    assert options
+    assert _PROSE in narrative                  # narrative 正常
+    assert len(options) == 1                     # options 兜底
+    assert options[0]["text"] == "继续前行"
 
 
-def test_prose_with_options_stored_clean(M, monkeypatch):
-    """正文 + 【选项】→ 入库剥掉选项，只留干净正文；正文足长不重试。"""
-    prose = "晨光洒进大殿，你缓步上前，向端坐的玄机真人深深行礼。殿内香炉青烟袅袅，他缓缓开口。"
-    mixed = f"{prose}\n【选项】\nA. 上前行礼\nB. 环顾四周"
-    calls = {"n": 0}
+# ── 提示词验证 ──────────────────────────────────
 
-    def fake_stream(messages, api_key=None, flush=48, max_tokens=None):
-        calls["n"] += 1
-        yield mixed
-
-    monkeypatch.setattr(M, "_stream_narrative", fake_stream)
-    monkeypatch.setattr(M, "_call_settle", _fake_settle)
-    _new_session(M)
-
-    narrative, options, error = _run_turn_sse(M, opening=True)
-
-    assert calls["n"] == 1                      # 正文足长，不重试
-    assert error is None
-    assert options
-    stored = M._SESSIONS["s1"]["turns"][-1]["narrative"]
-    assert stored == prose
-    assert "【选项】" not in stored
-    assert "上前行礼" not in stored
-
-
-# ── 提示词防占位词 ─────────────────────────────────────
-def test_build_narrative_messages_forbids_placeholder():
+def test_unified_messages_forbids_mixing():
+    """统一提示词明确要求 narrative 和 options 在 JSON 中分离。"""
     world = worlds.get_world("douluo")
     state = default_state(_ARCHIVE, world)
-    msgs = build_narrative_messages(state, [], "去藏经阁", 1000, world)
+    msgs = build_unified_messages(state, [], "去藏经阁", 1000, world)
     user = msgs[-1]["content"]
-    assert user.endswith("你只需把正文写足写好。") or "正文写足" in user
-    assert "严禁" in user and "占位词" in user
-    assert "至少 120 字" in user
+    assert "JSON 对象" in user
+    assert "narrative（字符串）" in user
+    assert "options（数组）" in user
+    assert "绝不包含选项列表" in user
+    assert "JSON 结构" in user
 
 
-def test_build_opening_messages_forbids_placeholder_custom():
-    """自定义世界（generic）的开场白同样禁止占位词/纯选项清单。"""
+def test_unified_opening_messages_forbids_mixing():
+    """开场提示词同样要求 JSON 结构化输出。"""
+    world = worlds.get_world("douluo")
+    state = default_state(_ARCHIVE, world)
+    msgs = build_unified_opening_messages(state, _ARCHIVE, 1000, world)
+    user = msgs[-1]["content"]
+    assert "JSON 对象" in user
+    assert "narrative（字符串）" in user
+    assert "options（数组）" in user
+
+
+def test_unified_opening_messages_custom_world():
+    """自定义世界（generic）的开场 JSON 提示词。"""
     world = worlds.get_world("douluo")
     world["summary"] = "generic"
     world["name"] = "青云界"
     state = default_state(_ARCHIVE, world)
-    msgs = build_opening_messages(state, _ARCHIVE, 1000, world)
+    msgs = build_unified_opening_messages(state, _ARCHIVE, 1000, world)
     user = msgs[-1]["content"]
     assert "青云界" in user
-    assert "严禁" in user and "占位词" in user
-    assert "至少 120 字" in user
 
 
-# ── 建世界提示词正文优先 ─────────────────────────────────────
-def test_build_prompt_requires_prose_first_narrative():
-    """BUILD_PROMPT 生成的规则书必须要求正文优先，避免再产出退化 rulebook。"""
-    assert "150~250" in BUILD_PROMPT
-    assert "严禁" in BUILD_PROMPT and "占位词" in BUILD_PROMPT
-    assert "叙述与结算分离" in BUILD_PROMPT
+# ── _call_turn 重试逻辑 ──────────────────────────
+
+class _FakeCompletions:
+    """可替换的 chat.completions 对象，支持 create() 方法。"""
+    def __init__(self, create_fn):
+        self.create = create_fn
+
+
+class _FakeClient:
+    """可替换的 OpenAI client，只暴露 chat.completions。"""
+    def __init__(self, create_fn):
+        self.chat = type("chat", (), {"completions": _FakeCompletions(create_fn)})()
+
+
+def test_call_turn_retries_on_empty_narrative(M, monkeypatch):
+    """_call_turn：narrative 为空 → 重试 1 次。"""
+    calls = {"n": 0}
+
+    def fake_create(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            content = '{"narrative": "", "options": [], "state_delta": {}}'
+        else:
+            content = json.dumps({
+                "narrative": _PROSE,
+                "options": [{"label": "A", "text": "测试A", "recommended": True},
+                            {"label": "B", "text": "测试B"}],
+                "state_delta": {"gold": 10},
+                "notes": ["一条测试笔记"],
+                "event": "测试事件",
+            }, ensure_ascii=False)
+        return _make_resp(content)
+
+    monkeypatch.setattr(M, "_client_for", lambda api_key=None: _FakeClient(fake_create))
+    result = M._call_turn([{"role": "user", "content": "test"}], api_key="sk-test")
+    assert calls["n"] == 2
+    assert result["narrative"] == _PROSE
+
+
+def test_call_turn_retries_on_missing_options(M, monkeypatch):
+    """_call_turn：缺 options → 重试 1 次。"""
+    calls = {"n": 0}
+
+    def fake_create(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            content = '{"narrative": "' + _PROSE + '", "state_delta": {}}'
+        else:
+            content = json.dumps({
+                "narrative": _PROSE,
+                "options": [{"label": "A", "text": "测试A", "recommended": True},
+                            {"label": "B", "text": "测试B"}],
+                "state_delta": {"gold": 10},
+                "notes": ["一条测试笔记"],
+                "event": "测试事件",
+            }, ensure_ascii=False)
+        return _make_resp(content)
+
+    monkeypatch.setattr(M, "_client_for", lambda api_key=None: _FakeClient(fake_create))
+    result = M._call_turn([{"role": "user", "content": "test"}], api_key="sk-test")
+    assert calls["n"] == 2
+    assert len(result["options"]) == 2
+
+
+def test_call_turn_returns_empty_on_total_failure(M, monkeypatch):
+    """_call_turn：两次都返回无效 JSON → 返回 {}。"""
+    calls = {"n": 0}
+
+    def fake_create(*args, **kwargs):
+        calls["n"] += 1
+        return _make_resp("not valid json at all {{{")
+
+    monkeypatch.setattr(M, "_client_for", lambda api_key=None: _FakeClient(fake_create))
+    result = M._call_turn([{"role": "user", "content": "test"}], api_key="sk-test")
+    assert calls["n"] == 2
+    assert result == {}
+
+
+# ── helpers ─────────────────────────────────────
+
+class _FakeChoice:
+    def __init__(self, content):
+        self.message = _FakeMsg(content)
+
+
+class _FakeMsg:
+    def __init__(self, content):
+        self.content = content
+
+
+class _FakeResp:
+    def __init__(self, content):
+        self.choices = [_FakeChoice(content)]
+
+
+def _make_resp(content):
+    return _FakeResp(content)

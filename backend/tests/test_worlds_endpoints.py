@@ -72,14 +72,16 @@ def test_new_game_with_foreign_custom_world_404(client):
 def test_new_game_with_own_custom_world_roundtrip(client, monkeypatch):
     worlds.save_custom_world(_spec("u1"))
 
-    def fake_stream(messages, api_key=None, flush=48, max_tokens=None):
-        yield "自定义世界开场。"
+    def fake_call_turn(messages, api_key=None, max_tokens=2800):
+        return {
+            "narrative": "自定义世界开场。晨光初现，阿灵站在山门前，望着远处连绵的群山，心中涌起无限期待。",
+            "options": [],
+            "state_delta": {"stats": {"修为": 1}},
+            "notes": [],
+            "event": "",
+        }
 
-    def fake_settle(messages, api_key=None):
-        return {"options": [], "state_delta": {"stats": {"修为": 1}}}
-
-    monkeypatch.setattr(main, "_stream_narrative", fake_stream)
-    monkeypatch.setattr(main, "_call_settle", fake_settle)
+    monkeypatch.setattr(main, "_call_turn", fake_call_turn)
 
     r = client.post("/api/new-game", json={
         "world_id": "abc123", "session_id": "cw1",
@@ -96,14 +98,16 @@ def test_new_game_with_own_custom_world_roundtrip(client, monkeypatch):
 
 
 def test_douluo_default_when_no_world_id(client, monkeypatch):
-    def fake_stream(messages, api_key=None, flush=48, max_tokens=None):
-        yield "魂兽大陆开场。"
+    def fake_call_turn(messages, api_key=None, max_tokens=2800):
+        return {
+            "narrative": "魂兽大陆开场。晨光穿过云层洒在云溪镇的青石路上，远处武魂殿的钟声悠悠回荡在山谷之间。",
+            "options": [],
+            "state_delta": {},
+            "notes": [],
+            "event": "",
+        }
 
-    def fake_settle(messages, api_key=None):
-        return {"options": [], "state_delta": {}}
-
-    monkeypatch.setattr(main, "_stream_narrative", fake_stream)
-    monkeypatch.setattr(main, "_call_settle", fake_settle)
+    monkeypatch.setattr(main, "_call_turn", fake_call_turn)
     r = client.post("/api/new-game", json={
         "session_id": "dl1", "archive": {"character": {"name": "云昊", "innate_soul_power": 5}},
     })
