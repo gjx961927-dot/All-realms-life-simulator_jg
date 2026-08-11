@@ -127,7 +127,7 @@ def test_normal_narrative_does_not_retry(M, monkeypatch):
 
 
 def test_bounded_retry_when_retry_also_degenerate(M, monkeypatch):
-    """重试仍退化时不再死循环：保留首次弱输出，回合正常结束（结算兜底仍在）。"""
+    """重试仍退化时有界循环（上限 2 次）+ 兜底模板叙述填补。"""
     calls = {"n": 0}
 
     def fake_stream(messages, api_key=None, flush=48, max_tokens=None):
@@ -140,9 +140,9 @@ def test_bounded_retry_when_retry_also_degenerate(M, monkeypatch):
 
     narrative, options, error = _run_turn_sse(M, opening=True)
 
-    assert calls["n"] == 2                      # 有界：恰一次重试
+    assert calls["n"] == 3                      # 初始 + 2 次重试（有界）
     assert error is None
-    assert len(narrative.strip()) < M.NARRATIVE_MIN_CHARS
+    assert len(narrative.strip()) >= M.NARRATIVE_MIN_CHARS  # 兜底模板填充
     assert options                             # 结算兜底选项仍在
 
 

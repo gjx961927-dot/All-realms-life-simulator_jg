@@ -76,7 +76,11 @@ watch(() => [game.turns.length, game.error], async () => {
       <div v-if="showStreaming" class="whitespace-pre-wrap leading-relaxed text-stone-200">
         <span>{{ display }}</span><span class="caret"></span>
       </div>
-      <div v-else v-html="finalRendered" class="leading-relaxed text-stone-200 prose-narrative"></div>
+      <div v-else-if="finalRendered" v-html="finalRendered" class="leading-relaxed text-stone-200 prose-narrative"></div>
+      <div v-else-if="game.turnDone && game.options.length" class="text-stone-500 text-sm italic py-4 text-center leading-relaxed">
+        （AI 未生成有效的叙述文本。请选择一个选项继续，系统将在下一回合重新生成叙述。）
+      </div>
+      <div v-else class="leading-relaxed text-stone-200 prose-narrative"></div>
       <div v-if="!showStreaming && game.event" class="mt-4 text-sm text-amber-300/80 border-l-2 border-amber-600 pl-3">
         ⚔️ 事件：{{ game.event }}
       </div>

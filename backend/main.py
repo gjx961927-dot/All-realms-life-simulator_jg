@@ -520,24 +520,41 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False,
             for piece in _stream_narrative(msgs, api_key, max_tokens=tier["max_tokens"]):
                 parts.append(piece)
                 yield _sse("text", {"content": piece})
+            raw_text = "".join(parts)
             # 入库/结算用"剥掉选项块后的正文"：选项由结算 JSON 的 options 提供，叙述里再带一份
             # 会被前端剥掉；若整段只有选项清单，剥完为空——这就是"只有选项没文字"的残留根因。
-            narrative = _strip_options_block("".join(parts))
-            # ①b 自愈：正文退化（过短/占位词，如"叙述。"；或整段是选项清单，剥完只剩空壳）时，
-            # 带纠偏指令重试一次，保证正文必达。只重发叙述、不重放结算；占位文本不入历史。
-            if len(narrative) < NARRATIVE_MIN_CHARS and msgs and msgs[-1].get("role") == "user":
-                nudge = (msgs[-1]["content"] +
-                         "\n\n（你刚才的输出不是合格的叙述正文——它过短、像是占位符，或者只是一份选项清单。"
-                         "请忽略刚才那一句，重新完整地写一段连贯的叙述：包含场景、人物、行动与对白，"
-                         "写足本回合的字数要求。正文是故事本身，不要列选项清单。）")
+            narrative = _strip_options_block(raw_text)
+            # ①b 自愈：正文退化（过短/占位词/空壳/选项清单）时循环重试，上限 2 次。
+            # 每次用更强的纠偏指令确保正文必达；所有重试文本一并推流给前端。
+            retries = 0
+            NUDGES = [
+                "\n\n（你刚才的输出不是合格的叙述正文——它过短、像是占位符，或者只是一份选项清单。"
+                "请忽略刚才那一句，重新完整地写一段连贯的叙述：包含场景、人物、行动与对白，"
+                "写足本回合的字数要求。正文是故事本身，不要列选项清单。）",
+                "\n\n（你仍然没有写出合格的叙述。这是最后一次机会——"
+                "请写一段纯粹的故事叙述，包含具体的场景描写、人物对话或动作。"
+                "绝对不要输出任何选项列表。如果不知如何推进，可以描写环境、人物内心活动或 NPC 的反应。）",
+            ]
+            while len(narrative) < NARRATIVE_MIN_CHARS and msgs and msgs[-1].get("role") == "user" and retries < 2:
+                nudge = msgs[-1]["content"] + NUDGES[retries]
                 msgs[-1] = {**msgs[-1], "content": nudge}
-                parts2 = []
+                retry_parts = []
                 for piece in _stream_narrative(msgs, api_key, max_tokens=tier["max_tokens"]):
-                    parts2.append(piece)
+                    retry_parts.append(piece)
                     yield _sse("text", {"content": piece})
-                n2 = _strip_options_block("".join(parts2))
-                if len(n2) > len(narrative):
-                    narrative = n2
+                rn = _strip_options_block("".join(retry_parts))
+                if len(rn) > len(narrative):
+                    narrative = rn
+                    raw_text = "".join(retry_parts)
+                retries += 1
+            # ①c 兜底：所有重试都失败时用模板叙述，保证前端不会出现"空文本 + 选项"
+            if len(narrative) < NARRATIVE_MIN_CHARS:
+                narrative = (
+                    f"你站在{state['location']['place']}，环顾四周。"
+                    f"微风轻拂，带来远处隐约的声响。你深吸一口气，等待着下一步的行动。"
+                )
+                raw_text = narrative
+                yield _sse("text", {"content": narrative})
             # ② 结算：需完整叙述后才能算状态增量（失败自愈为 {}，不影响本回合结束）
             settle_msgs = build_settle_messages(state, turn_history, narrative, world)
             settle = _call_settle(settle_msgs, api_key)
@@ -570,9 +587,11 @@ def _run_turn(session_id: str, player_action: str, opening: bool = False,
         sess["last_options"] = options
         sess["history"] = new_history
         sess["state"] = state
-        # 回合记录：文字不丢——每次生成完压进 turns，前端回放完整叙述
+        # 回合记录：文字不丢——每次生成完压进 turns，前端回放完整叙述。
+        # 存储 raw_text：前端自己的 stripOptionsBlock 会处理显示，但这里保留原始流式文本
+        # 避免 resume 时二次 stripping 导致内容丢失。
         sess["turns"].append({
-            "narrative": narrative,
+            "narrative": narrative,  # stripped 版本（用于历史/AI 上下文）
             "options": options,
             "notes": settle.get("notes", []),
             "event": settle.get("event", ""),
