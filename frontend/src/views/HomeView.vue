@@ -225,8 +225,12 @@ onMounted(async () => {
           </label>
         </div>
         <p class="text-[11px] text-stone-600 mt-1">定期导出备份，浏览器清缓存后可导入恢复</p>
-        <p v-if="dataMsg" :class="dataMsgType === 'err' ? 'text-red-400' : 'text-emerald-400'"
-          class="text-xs mt-2 leading-relaxed">{{ dataMsg }}</p>
+        <p v-if="dataMsg" :class="[
+          'text-sm mt-3 px-3 py-2 rounded-lg border text-center',
+          dataMsgType === 'err'
+            ? 'bg-red-900/40 border-red-800 text-red-200'
+            : 'bg-emerald-900/40 border-emerald-800 text-emerald-100'
+        ]">{{ dataMsg }}</p>
       </div>
 
       <!-- 订阅 / 免费试玩状态 -->
