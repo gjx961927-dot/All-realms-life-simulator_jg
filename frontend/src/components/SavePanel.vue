@@ -45,6 +45,11 @@ async function doDelete(sid) {
   } catch (e) { msg.value = e.message }
 }
 
+function goHome() {
+  ui.showSave = false
+  ui.view = 'home'
+}
+
 async function doExport(sid) {
   if (exporting.value) return  // 已有导出进行中，忽略重复点击
   exporting.value = sid
@@ -84,6 +89,10 @@ onMounted(refresh)
           <button @click="doSave" :disabled="loading || !game.sessionId"
             class="flex-1 px-3 py-2 rounded bg-amber-600 text-stone-950 text-sm font-medium disabled:opacity-30">
             💾 存档当前进度
+          </button>
+          <button @click="goHome"
+            class="px-3 py-2 rounded bg-stone-700 text-amber-300 hover:bg-stone-600 text-sm font-medium">
+            🏠 返回主界面
           </button>
         </div>
         <p v-if="msg" class="text-xs text-amber-300 mb-2">{{ msg }}</p>
