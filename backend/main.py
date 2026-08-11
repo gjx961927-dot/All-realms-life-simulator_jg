@@ -27,6 +27,7 @@ from game.game_engine import apply_delta
 from game.novel_parser import extract_text, sample_text, validate_upload_size
 from game.prompt_builder import (
     build_narrative_messages, build_opening_messages, build_settle_messages,
+    state_summary,
 )
 from game.state_schema import default_state
 from game.world_builder import _friendly_build_error, build_world as _call_build_world
@@ -821,21 +822,12 @@ def update_npcs(req: UpdateNpcsRequest):
 @app.post("/api/extract-npc-profiles")
 def extract_npc_profiles(req: ExtractNpcProfilesRequest):
     """AI 提取 NPC 结构化情报：读取游戏上下文 → DeepSeek → 返回结构化档案。"""
-    try:
-        client = _client_for(req.api_key)
-    except RuntimeError:
-        raise HTTPException(400, "后端未配置 DeepSeek Key 且未提供玩家 Key，无法提取情报")
-    try:
-        sess = _load_session(req.session_id)
-    except HTTPException:
-        raise
+    sess = _load_session(req.session_id)
     state = sess["state"]
     world = _resolve_world(state.get("meta", {}).get("world_id") or "douluo", None)
-    # 获取已有 npcs（保留 customNotes）
     existing_npcs = state.get("npcs", {})
     # 构建上下文：状态 + 最近 30 条历史
-    ctx_lines = [pb.state_summary(state, world), ""]
-    # 历史消息（只取最后 30 条互换记录）
+    ctx_lines = [state_summary(state, world), ""]
     for line in sess["history"][-30:]:
         try:
             e = json.loads(line)
@@ -863,8 +855,9 @@ def extract_npc_profiles(req: ExtractNpcProfilesRequest):
             f"**【游戏上下文】**\n{context}"
         )},
     ]
-    # 非流式调用（复用 _call_settle 模式）
+    # 非流式调用 DeepSeek
     try:
+        client = _client_for(req.api_key)
         resp = client.chat.completions.create(
             model=MODEL, messages=msgs, temperature=0.3,
             max_tokens=2000, response_format={"type": "json_object"},
@@ -872,7 +865,7 @@ def extract_npc_profiles(req: ExtractNpcProfilesRequest):
         text = resp.choices[0].message.content or "{}"
         data = json.loads(text)
     except Exception as e:
-        raise HTTPException(502, f"DeepSeek 调用失败：{_friendly_deepseek_error(e)}")
+        raise HTTPException(502, _friendly_err(e))
     raw_profiles = data.get("profiles", {})
     if not isinstance(raw_profiles, dict):
         raise HTTPException(502, "AI 返回格式异常，请重试")
