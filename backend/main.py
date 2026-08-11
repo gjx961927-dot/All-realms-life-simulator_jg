@@ -14,7 +14,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from openai import OpenAI
 from pydantic import BaseModel
@@ -330,6 +330,14 @@ class ExtractNpcProfilesRequest(BaseModel):
     npc_names: list[str]
     client_id: str | None = None
     api_key: str | None = None  # BYOK: 服务端 key 不可用时玩家自带
+
+
+class ExportAllRequest(BaseModel):
+    client_id: str
+
+
+class ImportAllRequest(BaseModel):
+    client_id: str  # 导入后数据归属的新 client_id
 
 
 EXTRACT_NPC_PROMPT = (
@@ -891,6 +899,92 @@ def extract_npc_profiles(req: ExtractNpcProfilesRequest):
     state.setdefault("npcs", {}).update(profiles)
     sm.save_state(req.session_id, state, sess["history"])
     return {"profiles": profiles}
+
+
+@app.post("/api/export-all")
+def export_all(req: ExportAllRequest):
+    """导出自定义世界 + 全部存档为备份 JSON 文件（浏览器下载）。"""
+    cid = _norm_cid(req.client_id)
+    if not cid:
+        raise HTTPException(400, "缺少客户端标识")
+    payload: dict = {
+        "version": 1,
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "worlds": {},
+        "saves": {},
+    }
+    # 自定义世界
+    for w in worlds.custom_worlds():
+        if w.get("owner") == cid:
+            payload["worlds"][w["id"]] = w
+    # 存档（完整 state + history + turns + undo）
+    sessions = sm.list_sessions(client_id=cid)
+    for s in sessions:
+        sid = s["session_id"]
+        try:
+            state, history = sm.load_state(sid)
+            turns, undo = sm.load_turns(sid)
+            payload["saves"][sid] = {
+                "state": state, "history": history,
+                "turns": turns, "undo": undo,
+            }
+        except Exception:
+            continue
+    body = json.dumps(payload, ensure_ascii=False, indent=2)
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    return Response(
+        content=body, media_type="application/json",
+        headers={"Content-Disposition": f"attachment; filename=万界人生模拟器-备份-{ts}.json"},
+    )
+
+
+@app.post("/api/import-all")
+async def import_all(file: UploadFile = File(...), client_id: str = Form(...)):
+    """导入备份 JSON 文件：恢复世界和存档，归属到当前 client_id。"""
+    cid = _norm_cid(client_id)
+    if not cid:
+        raise HTTPException(400, "缺少客户端标识")
+    raw = await file.read()
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        raise HTTPException(400, "文件格式错误，请上传有效的备份文件")
+    if data.get("version") != 1:
+        raise HTTPException(400, "备份文件版本不兼容，请使用新版导出的文件")
+    worlds_imported = worlds_skipped = 0
+    saves_imported = saves_skipped = 0
+    # 恢复世界
+    for wid, wspec in (data.get("worlds") or {}).items():
+        if worlds.get_world_template(wid):
+            worlds_skipped += 1
+            continue
+        wspec["owner"] = cid
+        wspec["kind"] = "custom"
+        try:
+            worlds.save_custom_world(wspec)
+            worlds_imported += 1
+        except Exception:
+            worlds_skipped += 1
+    # 恢复存档（session_id 已存在则跳过，不覆盖已有进度）
+    for sid, sdata in (data.get("saves") or {}).items():
+        if (sm.SAVES_DIR / sid).exists():
+            saves_skipped += 1
+            continue
+        state = sdata.get("state", {})
+        history = sdata.get("history", [])
+        turns = sdata.get("turns", [])
+        undo = sdata.get("undo", [])
+        state.setdefault("meta", {})["client_id"] = cid
+        try:
+            sm.save_state(sid, state, history)
+            sm.save_turns(sid, turns, undo)
+            saves_imported += 1
+        except Exception:
+            saves_skipped += 1
+    return {
+        "worlds_imported": worlds_imported, "worlds_skipped": worlds_skipped,
+        "saves_imported": saves_imported, "saves_skipped": saves_skipped,
+    }
 
 
 @app.post("/api/export")

@@ -154,4 +154,16 @@ export const api = {
     postJson('/api/update-npcs', { session_id, client_id, npcs }),
   extractNpcProfiles: ({ session_id, npc_names, client_id, api_key }) =>
     postJson('/api/extract-npc-profiles', { session_id, npc_names, client_id, api_key }, 30000),
+  // 数据备份：导出全部世界+存档为 JSON 文件（下载用 blob）
+  exportAll: ({ client_id }) =>
+    fetch('/api/export-all', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_id }),
+    }).then(resp => {
+      if (!resp.ok) return parseJson(resp)  // 抛错误
+      return resp.blob()
+    }),
+  // 数据恢复：上传备份 JSON 文件
+  importAll: (formData) => postForm('/api/import-all', formData, 60000),
 }
