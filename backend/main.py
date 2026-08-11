@@ -45,7 +45,10 @@ _client = OpenAI(api_key=_key, base_url="https://api.deepseek.com") if _key else
 MODEL = "deepseek-chat"
 # 输出 token 上限：限长既控成本又控延迟——叙述/结算无限长是"生成慢"的主因之一。
 NARRATIVE_MAX_TOKENS = 1200
-SETTLE_MAX_TOKENS = 600
+# 结算 JSON 的 max_tokens。实测真实回合（丰富 state_template）结算输出 650~900 字 ≈ 500~680 token，
+# 600 上限贴得太紧——模型稍啰嗦就截断成非法 JSON，_call_settle 双次失败后静默落到单选项兜底
+# （玩家表现为"只剩一个选项"）。提高到 1200 给足余量，彻底消除截断这条失败路径。
+SETTLE_MAX_TOKENS = 1200
 
 # 自由度档位：每回合目标字数 → 叙述 max_tokens 预算（1 中文字 ≈ 1.3 token，留余量）。
 # 档位由前端右上角"自由度"按钮设定，随每次 new-game / act 请求下发。
@@ -324,8 +327,14 @@ def _stream_narrative(messages: list[dict], api_key: str | None = None, flush: i
 
 
 def _call_settle(messages: list[dict], api_key: str | None = None) -> dict:
-    """结算调用：要求 JSON 输出，失败重试一次。"""
+    """结算 JSON 调用：解析失败或缺少可用 options 时带纠偏指令重试一次，最终兜底 {}。
+
+    修复：旧实现只在"抛异常"时重试——截断成非法 JSON（SETTLE_MAX_TOKENS 不够）或
+    返回合法 JSON 但缺 options（规则书契约未要求选项）都会静默落到单选项兜底，
+    玩家表现为"只剩一个选项"。现在两类失败都会在重试时明确要求 options 字段。
+    """
     client = _client_for(api_key)
+    settle = {}
     for attempt in range(2):
         try:
             resp = client.chat.completions.create(
@@ -334,12 +343,22 @@ def _call_settle(messages: list[dict], api_key: str | None = None) -> dict:
                 response_format={"type": "json_object"},
             )
             text = resp.choices[0].message.content or "{}"
-            return json.loads(text)
+            parsed = json.loads(text)
+            opts = parsed.get("options")
+            if isinstance(opts, list) and len(opts) > 0:
+                return parsed
+            settle = parsed  # 合法 JSON 但缺可用 options → 重试时纠偏
         except Exception:
-            if attempt == 0:
-                continue
-            return {}
-    return {}
+            settle = {}      # 解析失败（如截断）→ 重试时纠偏
+        if attempt == 0:
+            nudge = ("\n\n（注意：你的结算 JSON 必须包含 options 数组，列出 3-4 个不同的行动选项，"
+                     "每个选项含 label（A/B/C/D）、text、recommended 三字段。上一轮你没有给出可用的 "
+                     "options 或输出被截断——请忽略上一轮，重新输出完整的结算 JSON，options 字段不可缺少。）")
+            messages = list(messages)
+            if messages and messages[-1].get("role") == "user":
+                messages[-1] = {**messages[-1],
+                                "content": messages[-1].get("content", "") + nudge}
+    return settle
 
 
 def _normalize_options(raw) -> list[dict]:

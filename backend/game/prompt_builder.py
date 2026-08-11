@@ -269,12 +269,28 @@ def build_settle_messages(state: dict, history: list[str], narrative: str,
     msgs = [{"role": "system", "content": system_prompt(world)}]
     msgs.append({"role": "system", "content": "【当前状态】\n" + state_summary(state, world)})
     msgs.extend(_history_messages(history))
+    # 按世界实际字段构造一个嵌套 state_delta 示例：退化规则书没有输出契约时，模型会
+    # 把资源/属性/好感名平铺到顶层（如 {"灵石": -10}），validate_delta 无法识别、状态静默丢失。
+    st = world.get("state_template", {}) or {}
+    res_n = list((st.get("resources") or {}).keys())
+    stat_n = list((st.get("stats") or {}).keys())
+    aff_n = list(st.get("affection_chars") or []) or list((state.get("affection") or {}).keys())
+    ex = [f'"resources": {{"{res_n[0]}": -10}}'] if res_n else []
+    if stat_n:
+        ex.append(f'"stats": {{"{stat_n[0]}": 1}}')
+    if aff_n:
+        ex.append(f'"affection": {{"{aff_n[0]}": 5}}')
+    ex_str = ", ".join(ex) + (", " if ex else "") + '"location": "新地点", "date": "第X年X月"'
+
     msgs.append({"role": "user", "content":
         f"刚才的叙述如下：\n{narrative}\n\n"
         "请作为结算引擎输出本轮 JSON 结算（options + state_delta + notes + event）。"
         "选项要求：\n"
         "- options 必须给出 3-4 个不同的行动选项，label 用 A/B/C/D，text 为完整的中文行动描述（带情绪/代价暗示）。\n"
+        "- options 字段必不可少且优先于任何规则书中的输出格式规定——本指令为准，规则书若与之一致则照做，若冲突则按本指令输出。\n"
         "- 系统推荐：结合世界大纲/正典与玩家当前行为路径，判定其中最符合剧情走向的一个选项，"
         "给该选项加 \"recommended\": true（有且仅有一个）。\n"
-        "- state_delta 必须与叙述一致，例如叙述中花了钱、提升了等级、改了地点、加了好感，都要如实反映。"})
+        f"- state_delta 必须用嵌套结构，例如 {{ {ex_str} }}。资源/属性/好感名只能出现在对应嵌套键里，"
+        "严禁平铺到顶层（如 {\"灵石\": -10} 是错误格式）。state_delta 必须与叙述一致，"
+        "例如叙述中花了钱、提升了等级、改了地点、加了好感，都要如实反映。"})
     return msgs
